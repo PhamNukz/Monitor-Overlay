@@ -23,6 +23,11 @@ Overlay para Windows con los FPS, las temperaturas y el uso de CPU, GPU, VRAM y 
 | Fijarlo para jugar / editarlo | Ctrl+Shift+F9 |
 | Ocultar / mostrar | Ctrl+Shift+F10 |
 | Alternar entre tu panel y RivaTuner dentro del juego | Ctrl+Shift+F11 |
+| Pasar al siguiente perfil | Ctrl+Shift+F8 |
+
+**Perfiles:** clic derecho → *Perfil* → *Nuevo perfil*. Parte como copia de lo que ves, y desde ahí cada perfil guarda solo sus cambios: posición, tamaño, letra, diseño y sensores. Con el juego abierto puedes elegir *Activar solo al abrir…* para que ese perfil se ponga solo con ese juego y vuelva el anterior al cerrarlo.
+
+**Diseño de barras:** en *Distribución* eliges de 1 a 4 columnas u horizontal. Arrastra los separadores para darle a cada columna su propio ancho.
 
 **En pantalla completa exclusiva** Windows no deja mostrar otra ventana encima, así que RivaTuner dibuja los datos dentro del juego. El cambio es automático y necesita *Show On-Screen Display* en ON. Ahí se mueve con Ctrl+Shift+Flechas y cambia de tamaño con Ctrl+Shift+RePág / AvPág.
 

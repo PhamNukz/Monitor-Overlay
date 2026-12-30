@@ -25,13 +25,20 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Monitor Overlay")]
 [assembly: AssemblyProduct("Monitor Overlay")]
 // La version vive solo aqui. La publicacion y el actualizador la leen de esta linea.
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace MonitorOverlay
 {
     // ---------- Configuracion ----------
+    public class CellWidth
+    {
+        public string Id = ""; public int W = 0;
+    }
+
     public class PanelConfig
     {
+        public int Columns = 1;          // diseno de barras en vertical
+        public List<CellWidth> Widths = new List<CellWidth>();   // anchos elegidos: "col0", "col1"... o el sensor en horizontal
         public int Style = 0;            // 0 = RivaTuner (letra pixelada), 1 = barras
         public int Rows = 127;           // lineas visibles del diseno RivaTuner (bits)
         public string FontName = "";     // "" = letra pixelada
@@ -45,8 +52,21 @@ namespace MonitorOverlay
         public List<string> Metrics = new List<string>();
     }
 
+    // Un perfil guarda todo lo que se ve: paneles, posicion en el juego y si esta fijo
+    public class Profile
+    {
+        public string Name = "Principal";
+        public string Game = "";         // .exe que lo activa solo; "" = solo a mano
+        public bool Locked = false;
+        public int GameMode = 0, OsdX = 10, OsdY = 10, OsdSize = 100;
+        public List<PanelConfig> Panels = new List<PanelConfig>();
+    }
+
+    // Los campos de arriba son siempre los del perfil activo; Save() los copia a su perfil
     public class AppConfig
     {
+        public string ActiveProfile = "";
+        public List<Profile> Profiles = new List<Profile>();
         public bool Locked = false;
         public int IntervalMs = 1000;
         // dentro del juego: 0 = automatico, 1 = siempre el panel propio, 2 = siempre RivaTuner
@@ -82,13 +102,63 @@ namespace MonitorOverlay
             }
             c.OsdSize = Math.Max(30, Math.Min(400, c.OsdSize)); c.OsdX = Math.Max(0, c.OsdX); c.OsdY = Math.Max(0, c.OsdY);
             c.IntervalMs = Math.Max(250, Math.Min(5000, c.IntervalMs));
+            foreach (var x in c.Profiles) if (string.IsNullOrEmpty(x.Name)) x.Name = "Perfil";
+            if (c.Profiles.Count == 0) { c.Profiles.Add(new Profile()); c.ActiveProfile = "Principal"; c.Store(); }
+            else c.Use(c.Active);
             return c;
+        }
+
+        [XmlIgnore]
+        public Profile Active { get { return Find(ActiveProfile) ?? Profiles[0]; } }
+
+        public Profile Find(string name)
+        {
+            return Profiles.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.CurrentCultureIgnoreCase));
+        }
+
+        // campos activos -> perfil
+        public void Store()
+        {
+            if (Profiles.Count == 0) return;
+            Profile x = Active;
+            x.Panels = Panels; x.Locked = Locked; x.GameMode = GameMode; x.OsdX = OsdX; x.OsdY = OsdY; x.OsdSize = OsdSize;
+        }
+
+        // perfil -> campos activos
+        public void Use(Profile x)
+        {
+            if (x.Panels.Count == 0) x.Panels.AddRange(Panels.Select(Copy));
+            ActiveProfile = x.Name;
+            Panels = x.Panels; Locked = x.Locked; GameMode = x.GameMode; OsdX = x.OsdX; OsdY = x.OsdY; OsdSize = x.OsdSize;
+        }
+
+        public static PanelConfig Copy(PanelConfig p)
+        {
+            var c = new PanelConfig();
+            c.Style = p.Style; c.Rows = p.Rows; c.FontName = p.FontName; c.FontBold = p.FontBold; c.X = p.X; c.Y = p.Y;
+            c.Scale = p.Scale; c.Width = p.Width; c.Horizontal = p.Horizontal; c.Bars = p.Bars; c.Opacity = p.Opacity;
+            c.Metrics.AddRange(p.Metrics);
+            c.Columns = p.Columns;
+            foreach (var x in p.Widths) { var y = new CellWidth(); y.Id = x.Id; y.W = x.W; c.Widths.Add(y); }
+            return c;
+        }
+
+        // el perfil nuevo parte como copia de lo que se ve ahora
+        public Profile Add(string name)
+        {
+            Store();
+            var x = new Profile();
+            x.Name = name; x.Locked = Locked; x.GameMode = GameMode; x.OsdX = OsdX; x.OsdY = OsdY; x.OsdSize = OsdSize;
+            x.Panels.AddRange(Panels.Select(Copy));
+            Profiles.Add(x);
+            return x;
         }
 
         public void Save()
         {
             try
             {
+                Store();
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 string tmp = FilePath + ".tmp";
                 using (var s = File.Create(tmp)) new XmlSerializer(typeof(AppConfig)).Serialize(s, this);
@@ -210,7 +280,7 @@ namespace MonitorOverlay
     {
         public int Pid;
         public double Fps, FrameMs;
-        public string Api = "";
+        public string Api = "", Exe = "";
         public int W, H;
     }
 
@@ -267,6 +337,10 @@ namespace MonitorOverlay
                 int api = Marshal.ReadInt32(v, o + 264) & 0xFFFF;
                 g.Api = api < Apis.Length ? Apis[api] : "";
                 if (ver >= 0x00020014 && size >= 9232) { g.W = Marshal.ReadInt32(v, o + 9224); g.H = Marshal.ReadInt32(v, o + 9228); }
+                var nm = new byte[260]; Marshal.Copy(new IntPtr(v.ToInt64() + o + 4), nm, 0, 260);
+                int z = Array.IndexOf(nm, (byte)0);
+                string full = Encoding.Default.GetString(nm, 0, z < 0 ? 260 : z);
+                g.Exe = full.Substring(full.LastIndexOfAny(new[] { '\\', '/' }) + 1);
                 best = g; bestFg = isFg;
             }
             return best;
@@ -585,6 +659,30 @@ namespace MonitorOverlay
         }
     }
 
+    public class NameBox : Form
+    {
+        readonly TextBox box = new TextBox();
+        public string Value { get { return box.Text.Trim(); } }
+
+        // check devuelve el problema, o null si el nombre sirve
+        public NameBox(string title, string initial, Func<string, string> check)
+        {
+            Text = title; Font = SystemFonts.MessageBoxFont;
+            FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen; TopMost = true;
+            int u = Math.Max(16, Font.Height);
+            ClientSize = new Size(u * 18, u * 8);
+            var tip = new Label(); tip.Text = "Nombre del perfil:"; tip.AutoSize = true; tip.Location = new Point(u, u * 3 / 4);
+            box.SetBounds(u, u * 2, u * 16, u * 2); box.MaxLength = 40; box.Text = initial; box.SelectAll();
+            var error = new Label(); error.ForeColor = Color.Firebrick; error.AutoSize = true; error.Location = new Point(u, u * 15 / 4);
+            var ok = new Button(); ok.Text = "Guardar"; ok.SetBounds(u * 6, u * 21 / 4, u * 5, u * 2);
+            var no = new Button(); no.Text = "Cancelar"; no.DialogResult = DialogResult.Cancel; no.SetBounds(u * 12, u * 21 / 4, u * 5, u * 2);
+            ok.Click += delegate { string e = check(Value); error.Text = e ?? ""; if (e == null) DialogResult = DialogResult.OK; };
+            AcceptButton = ok; CancelButton = no;
+            Controls.AddRange(new Control[] { box, tip, error, ok, no });
+        }
+    }
+
     public class FontPicker : Form
     {
         readonly ListBox list = new ListBox();
@@ -824,6 +922,30 @@ namespace MonitorOverlay
 
         public readonly PanelConfig Cfg;
         readonly App app;
+        public const int MaxColumns = 4;
+        const int MinCell = 50, MaxCell = 900;
+        // borde derecho de cada columna (pixeles) y a que ancho guardado corresponde
+        readonly List<float> edges = new List<float>(); readonly List<string> edgeIds = new List<string>(); readonly List<float> edgeW = new List<float>();
+        int dragEdge = -1; string dragId = "";
+
+        int Chosen(string id) { var x = Cfg.Widths.FirstOrDefault(y => y.Id == id); return x == null ? 0 : x.W; }
+
+        public void SetWidth(string id, int w)
+        {
+            w = Math.Max(MinCell, Math.Min(MaxCell, w));
+            var x = Cfg.Widths.FirstOrDefault(y => y.Id == id);
+            if (x == null) { x = new CellWidth(); x.Id = id; Cfg.Widths.Add(x); }
+            x.W = w;
+        }
+
+        public int EdgeAt(int x)
+        {
+            if (Cfg.Style != 1) return -1;
+            float zone = Math.Max(5, 6 * Cfg.Scale);
+            for (int i = 0; i < edges.Count; i++) if (Math.Abs(x - edges[i]) <= zone) return i;
+            return -1;
+        }
+
         enum Drag { None, Move, Scale, Width }
         Drag drag = Drag.None;
         Point startMouse, startPos;
@@ -842,6 +964,7 @@ namespace MonitorOverlay
             if (Cfg.Scale <= 0) using (var g = Graphics.FromHwnd(IntPtr.Zero)) Cfg.Scale = g.DpiX / 96f;
             Cfg.Scale = Math.Max(MinScale, Math.Min(MaxScale, Cfg.Scale));
             Cfg.Width = Math.Max(150, Math.Min(600, Cfg.Width));
+            Cfg.Columns = Math.Max(1, Math.Min(MaxColumns, Cfg.Columns));
             EnsureOnScreen();
         }
 
@@ -1070,6 +1193,8 @@ namespace MonitorOverlay
                 float pad = 10 * k, rowH = (Cfg.Bars ? 27 : 21) * k, gap = 16 * k;
                 float w, h;
                 var cols = new List<float>();
+                int ncols = 0, perCol = 1; var colOf = new int[rows.Count];
+                edges.Clear(); edgeIds.Clear(); edgeW.Clear();
                 using (var tmp = new Bitmap(1, 1))
                 using (var mg = Graphics.FromImage(tmp))
                 {
@@ -1079,27 +1204,36 @@ namespace MonitorOverlay
                         w = mg.MeasureString(message, fLabel, 9999, sf).Width + pad * 2 + 4 * k;
                         h = 20 * k + pad;
                     }
-                    else if (Cfg.Horizontal)
-                    {
-                        w = pad * 2 - gap;
-                        foreach (var r in rows)
-                        {
-                            float lw = mg.MeasureString(r.Label, fLabel, 9999, sf).Width;
-                            // ancho minimo para que el panel no "baile" al cambiar los digitos
-                            float vw = Math.Max(mg.MeasureString(r.Text, fValue, 9999, sf).Width,
-                                mg.MeasureString("100 %", fValue, 9999, sf).Width);
-                            float c = lw + 7 * k + vw;
-                            cols.Add(c); w += c + gap;
-                        }
-                        h = rowH + 10 * k;
-                    }
                     else
                     {
-                        w = Cfg.Width * k;
-                        foreach (var r in rows)   // nunca mas angosto que su contenido
-                            w = Math.Max(w, Math.Min(260 * k, mg.MeasureString(r.Label, fLabel, 9999, sf).Width)
-                                + mg.MeasureString(r.Text, fValue, 9999, sf).Width + 12 * k + pad * 2);
-                        h = rows.Count * rowH + 10 * k;
+                        // tabla: en horizontal cada sensor es una columna; en vertical se llena de arriba hacia abajo
+                        ncols = Cfg.Horizontal ? rows.Count : Math.Min(Cfg.Columns, rows.Count);
+                        perCol = Cfg.Horizontal ? 1 : (rows.Count + ncols - 1) / ncols;
+                        int at = 0;      // si no calza exacto, las primeras columnas llevan uno mas
+                        for (int c = 0; c < ncols; c++)
+                            for (int q = 0; q < rows.Count / ncols + (c < rows.Count % ncols ? 1 : 0); q++) colOf[at++] = c;
+                        w = pad * 2 - gap;
+                        for (int c = 0; c < ncols; c++)
+                        {
+                            string id = Cfg.Horizontal ? Cfg.Metrics[c] : "col" + c;
+                            float natural = Cfg.Horizontal ? 0 : (Cfg.Width - 20) * k, least = 0;
+                            for (int i = 0; i < rows.Count; i++)
+                            {
+                                if (colOf[i] != c) continue;
+                                float lw = Math.Min(260 * k, mg.MeasureString(rows[i].Label, fLabel, 9999, sf).Width);
+                                // ancho minimo para que el panel no "baile" al cambiar los digitos
+                                float vw = Math.Max(mg.MeasureString(rows[i].Text, fValue, 9999, sf).Width,
+                                    mg.MeasureString("100 %", fValue, 9999, sf).Width);
+                                natural = Math.Max(natural, lw + 7 * k + vw);
+                                least = Math.Max(least, vw + 4 * k);      // el valor siempre se ve entero
+                            }
+                            int chosen = Chosen(id);
+                            float cw = chosen > 0 ? Math.Max(least, chosen * k) : natural;
+                            cols.Add(cw); w += cw + gap;
+                            edgeIds.Add(id); edgeW.Add(cw / k);
+                            edges.Add(c == ncols - 1 ? w : w - pad - gap / 2 + gap);
+                        }
+                        h = perCol * rowH + 10 * k;
                     }
                 }
 
@@ -1124,7 +1258,7 @@ namespace MonitorOverlay
                         for (int i = 0; i < rows.Count; i++)
                         {
                             var r = rows[i];
-                            float cw = Cfg.Horizontal ? cols[i] : bmp.Width - pad * 2;
+                            float cw = cols[colOf[i]];
                             float vw = g.MeasureString(r.Text, fValue, 9999, sf).Width;
                             float textH = 21 * k;
                             string label = Fit(g, r.Label, fLabel, cw - vw - 6 * k, sf);
@@ -1141,8 +1275,11 @@ namespace MonitorOverlay
                                     using (var p = Round(new RectangleF(x, track.Y, Math.Max(fw, track.Height), track.Height), track.Height / 2))
                                     using (var b = new SolidBrush(LevelColor(r.Level))) g.FillPath(b, p);
                             }
-                            if (Cfg.Horizontal) x += cw + gap; else y += rowH;
+                            if (i + 1 < rows.Count && colOf[i + 1] != colOf[i]) { x += cw + gap; y = 5 * k; } else y += rowH;
                         }
+                        if (hover && !app.Cfg.Locked)      // separadores que se pueden arrastrar
+                            using (var pen = new Pen(Color.FromArgb(130, 94, 214, 180), Math.Max(1f, k)))
+                                for (int i = 0; i < edges.Count - 1; i++) g.DrawLine(pen, edges[i], 5 * k, edges[i], bmp.Height - 5 * k);
                     }
 
                     if (hover && !app.Cfg.Locked)    // agarre de la esquina
@@ -1158,7 +1295,7 @@ namespace MonitorOverlay
         {
             if (g.MeasureString(s, f, 9999, sf).Width <= max) return s;
             while (s.Length > 1 && g.MeasureString(s + "…", f, 9999, sf).Width > max) s = s.Substring(0, s.Length - 1);
-            return s.TrimEnd() + "…";
+            return g.MeasureString(s + "…", f, 9999, sf).Width > max ? "" : s.TrimEnd() + "…";
         }
 
         void DrawText(Graphics g, string t, Font f, Color c, float x, float y, StringFormat sf)
@@ -1196,9 +1333,9 @@ namespace MonitorOverlay
         // --- Raton ---
         Drag HitTest(Point p)
         {
-            int grip = Math.Max(12, (int)(14 * Cfg.Scale)), edge = Math.Max(5, (int)(5 * Cfg.Scale));
+            int grip = Math.Max(12, (int)(14 * Cfg.Scale));
             if (p.X >= current.Width - grip && p.Y >= current.Height - grip) return Drag.Scale;
-            if (Cfg.Style == 1 && !Cfg.Horizontal && p.X >= current.Width - edge) return Drag.Width;
+            if (EdgeAt(p.X) >= 0) return Drag.Width;
             return Drag.Move;
         }
 
@@ -1207,7 +1344,9 @@ namespace MonitorOverlay
             if (e.Button != MouseButtons.Left) return;
             drag = HitTest(e.Location);
             startMouse = Cursor.Position; startPos = new Point(Cfg.X, Cfg.Y);
-            startScale = Cfg.Scale; startWidth = Cfg.Width; startSize = current;
+            startScale = Cfg.Scale; startSize = current;
+            dragEdge = drag == Drag.Width ? EdgeAt(e.X) : -1;
+            if (dragEdge >= 0) { dragId = edgeIds[dragEdge]; startWidth = (int)Math.Round(edgeW[dragEdge]); }
             Capture = true;
         }
 
@@ -1223,7 +1362,7 @@ namespace MonitorOverlay
                 return;
             }
             if (drag == Drag.Move) { Cfg.X = startPos.X + dx; Cfg.Y = startPos.Y + dy; }
-            else if (drag == Drag.Width) Cfg.Width = Math.Max(150, Math.Min(600, (int)(startWidth + dx / Cfg.Scale)));
+            else if (drag == Drag.Width) SetWidth(dragId, (int)(startWidth + dx / Cfg.Scale));
             else
             {
                 float f = Math.Max((startSize.Width + dx) / (float)startSize.Width, (startSize.Height + dy) / (float)startSize.Height);
@@ -1262,6 +1401,7 @@ namespace MonitorOverlay
             RegisterHotKey(Handle, 1, 0x4006, (uint)Keys.F9);    // Ctrl+Shift, sin repeticion
             RegisterHotKey(Handle, 2, 0x4006, (uint)Keys.F10);
             RegisterHotKey(Handle, 3, 0x4006, (uint)Keys.F11);
+            RegisterHotKey(Handle, 4, 0x4006, (uint)Keys.F8);
         }
         // Mover y cambiar tamano dentro del juego. Solo activos con el juego al frente,
         // para no quitarle Ctrl+Shift+flechas a otros programas.
@@ -1279,7 +1419,7 @@ namespace MonitorOverlay
             if (m.Msg == 0x0312 && Pressed != null) Pressed(m.WParam.ToInt32());
             base.WndProc(ref m);
         }
-        public void Close() { GameKeys(false); UnregisterHotKey(Handle, 3); UnregisterHotKey(Handle, 1); UnregisterHotKey(Handle, 2); DestroyHandle(); }
+        public void Close() { GameKeys(false); UnregisterHotKey(Handle, 3); UnregisterHotKey(Handle, 4); UnregisterHotKey(Handle, 1); UnregisterHotKey(Handle, 2); DestroyHandle(); }
     }
 
     // ---------- Actualizaciones ----------
@@ -1362,6 +1502,7 @@ namespace MonitorOverlay
         readonly Queue<float> hist = new Queue<float>();
         volatile int gamePid; volatile bool stop;
         int lastSlow, ticks, lastGame, awayTicks;
+        string lastExe = "", returnTo = ""; int autoPid, seenPid;
         volatile bool useRtss; bool exclusive;
         [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
         readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -1410,7 +1551,7 @@ namespace MonitorOverlay
             th.IsBackground = true; th.Priority = ThreadPriority.BelowNormal; worker = th; th.Start();
 
             tray.Icon = MakeIcon();
-            tray.Text = "Monitor Overlay";
+            TrayText();
             tray.ContextMenuStrip = new ContextMenuStrip();
             tray.ContextMenuStrip.Items.Add("-");
             tray.ContextMenuStrip.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
@@ -1441,7 +1582,12 @@ namespace MonitorOverlay
             GameInfo g = Rtss.Read();
             gamePid = g != null ? g.Pid : 0;
             int front = 0; GetWindowThreadProcessId(GetForegroundWindow(), out front);
-            if (g != null && front == g.Pid) lastGame = g.Pid;
+            if (g != null && front == g.Pid)
+            {
+                lastGame = g.Pid;
+                if (g.Exe != "") lastExe = g.Exe;
+                if (AutoProfile(g)) return;
+            }
             // si el juego deja de dibujar un momento (pantalla de carga) sigue contando como juego
             bool isGame = front != 0 && front == lastGame;
             if (isGame) awayTicks = 0; else awayTicks++;
@@ -1462,7 +1608,16 @@ namespace MonitorOverlay
             else if (hist.Count > 0) hist.Clear();
             ticks++;
             bool slow = unchecked(Environment.TickCount - lastSlow) >= Cfg.IntervalMs;
-            if (slow) { lastSlow = Environment.TickCount; GameSlow = g; }
+            if (slow)
+            {
+                lastSlow = Environment.TickCount; GameSlow = g;
+                if (autoPid != 0 && !Running(autoPid))      // se cerro el juego: vuelve al perfil que habia antes
+                {
+                    Profile back = Cfg.Find(returnTo);
+                    autoPid = 0; returnTo = "";
+                    if (back != null && back != Cfg.Active) { Switch(back); return; }
+                }
+            }
             bool fast = g != null && ticks % 2 == 0;
             if ((!slow && !fast) || !PanelsShown) return;
             History = hist.ToArray();
@@ -1525,6 +1680,134 @@ namespace MonitorOverlay
         public List<Panel> Panels { get { return panels; } }
         public void CloseMenu() { if (menu != null) menu.Close(); }
 
+        // ---- Perfiles ----
+        static bool Running(int pid)
+        {
+            try { using (var p = Process.GetProcessById(pid)) return !p.HasExited; }
+            catch (ArgumentException) { return false; }
+            catch { return true; }       // sin permiso para consultarlo: sigue abierto
+        }
+
+        // Al entrar a un juego que tiene perfil, lo activa. Una vez por partida: si lo cambias a mano, se respeta.
+        public bool AutoProfile(GameInfo g)
+        {
+            if (g.Pid == seenPid || g.Exe == "") return false;
+            seenPid = g.Pid;
+            Profile x = Cfg.Profiles.FirstOrDefault(y => y.Game != "" && string.Equals(y.Game, g.Exe, StringComparison.OrdinalIgnoreCase));
+            if (x == null || x == Cfg.Active) return false;
+            if (autoPid == 0) returnTo = Cfg.ActiveProfile;
+            autoPid = g.Pid;
+            Switch(x);
+            return true;
+        }
+
+        void Switch(Profile x)
+        {
+            Cfg.Store();
+            Cfg.Use(x);
+            foreach (var p in panels) p.Close();
+            panels.Clear();
+            foreach (var c in Cfg.Panels) Open(c);
+            useRtss = false;             // el siguiente ciclo decide quien dibuja
+            Cfg.Save();
+            TrayText();
+            ApplyVisibility();
+            wake.Set();
+        }
+
+        public void UseProfile(Profile x)
+        {
+            autoPid = 0; returnTo = "";  // elegido a mano: no volver solo
+            if (x != Cfg.Active) Switch(x);
+        }
+
+        void NextProfile()
+        {
+            if (Cfg.Profiles.Count > 1) UseProfile(Cfg.Profiles[(Cfg.Profiles.IndexOf(Cfg.Active) + 1) % Cfg.Profiles.Count]);
+        }
+
+        void TrayText()
+        {
+            string t = "Monitor Overlay - " + Cfg.ActiveProfile;
+            tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;    // limite de Windows
+        }
+
+        string AskName(string title, string initial, Profile self)
+        {
+            using (var f = new NameBox(title, initial, delegate(string n)
+            {
+                Profile other = Cfg.Find(n);
+                return n == "" ? "Escribe un nombre." : other != null && other != self ? "Ya existe un perfil con ese nombre." : null;
+            }))
+                return f.ShowDialog() == DialogResult.OK ? f.Value : null;
+        }
+
+        public void NewProfile(string name)
+        {
+            UseProfile(Cfg.Add(name));
+        }
+
+        public void DeleteProfile(Profile x)
+        {
+            if (Cfg.Profiles.Count < 2) return;
+            if (x == Cfg.Active) UseProfile(Cfg.Profiles.First(y => y != x));
+            Cfg.Profiles.Remove(x);
+            Cfg.Save();
+        }
+
+        public void LinkGame(Profile x, string exe)
+        {
+            foreach (var y in Cfg.Profiles) if (string.Equals(y.Game, exe, StringComparison.OrdinalIgnoreCase)) y.Game = "";
+            x.Game = exe;
+            Cfg.Save();
+        }
+
+        ToolStripMenuItem ProfileMenu()
+        {
+            Func<string, string> esc = delegate(string t) { return t.Replace("&", "&&"); };
+            Profile act = Cfg.Active;
+            var m = new ToolStripMenuItem("Perfil: " + esc(act.Name));
+            m.ShortcutKeyDisplayString = "Ctrl+Shift+F8";
+            foreach (var y in Cfg.Profiles)
+            {
+                Profile x = y;
+                m.DropDownItems.Add(Item(esc(x.Name) + (x.Game == "" ? "" : "   (" + esc(x.Game) + ")"), x == act, delegate { UseProfile(x); }));
+            }
+            m.DropDownItems.Add(new ToolStripSeparator());
+            m.DropDownItems.Add(Item("Nuevo perfil...", false, delegate
+            {
+                int k = Cfg.Profiles.Count + 1; while (Cfg.Find("Perfil " + k) != null) k++;
+                string n = AskName("Nuevo perfil", "Perfil " + k, null);
+                if (n != null) NewProfile(n);
+            }));
+            m.DropDownItems.Add(Item("Cambiar nombre...", false, delegate
+            {
+                string n = AskName("Cambiar nombre", act.Name, act);
+                if (n == null) return;
+                if (returnTo == act.Name) returnTo = n;
+                bool current = act == Cfg.Active;
+                act.Name = n; if (current) Cfg.ActiveProfile = n;
+                Cfg.Save(); TrayText();
+            }));
+            if (act.Game != "")
+                m.DropDownItems.Add(Item("Se activa solo con " + esc(act.Game), true, delegate { act.Game = ""; Cfg.Save(); }));
+            else
+            {
+                string exe = lastExe;
+                var link = Item(exe == "" ? "Activar solo con un juego (abre el juego primero)" : "Activar solo al abrir " + esc(exe), false, delegate { LinkGame(act, exe); });
+                link.Enabled = exe != "";
+                m.DropDownItems.Add(link);
+            }
+            var del = Item("Eliminar este perfil", false, delegate
+            {
+                if (MessageBox.Show("¿Eliminar el perfil \"" + act.Name + "\"? No se puede deshacer.", "Monitor Overlay",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) DeleteProfile(act);
+            });
+            del.Enabled = Cfg.Profiles.Count > 1;
+            m.DropDownItems.Add(del);
+            return m;
+        }
+
         public void SetGameMode(int m)
         {
             Cfg.GameMode = m; Cfg.Save();
@@ -1549,6 +1832,7 @@ namespace MonitorOverlay
         {
             if (id == 1) { SetLocked(!Cfg.Locked); return; }
             if (id == 2) { ToggleHidden(); return; }
+            if (id == 4) { NextProfile(); return; }
             if (id == 3) { SetGameMode(useRtss || Cfg.GameMode == 2 ? 1 : 2); return; }
             if (id == 10) Cfg.OsdX = Math.Max(0, Cfg.OsdX - 10);
             if (id == 11) Cfg.OsdX = Math.Min(8000, Cfg.OsdX + 10);
@@ -1621,7 +1905,22 @@ namespace MonitorOverlay
             lines.DropDown.Closing += closing;
             menu.Items.Add(p.Cfg.Style == 0 ? lines : sensors);
 
-            if (p.Cfg.Style == 1) menu.Items.Add(Item("Horizontal", p.Cfg.Horizontal, delegate { p.Cfg.Horizontal = !p.Cfg.Horizontal; Changed(p); }));
+            if (p.Cfg.Style == 1)
+            {
+                var layout = new ToolStripMenuItem("Distribución");
+                for (int c = 1; c <= Panel.MaxColumns; c++)
+                {
+                    int n = c;
+                    layout.DropDownItems.Add(Item(n == 1 ? "Vertical, 1 columna" : "Vertical, " + n + " columnas", !p.Cfg.Horizontal && p.Cfg.Columns == n,
+                        delegate { p.Cfg.Horizontal = false; p.Cfg.Columns = n; Changed(p); }));
+                }
+                layout.DropDownItems.Add(Item("Horizontal, una fila", p.Cfg.Horizontal, delegate { p.Cfg.Horizontal = true; Changed(p); }));
+                layout.DropDownItems.Add(new ToolStripSeparator());
+                var reset = Item("Restablecer anchos", false, delegate { p.Cfg.Widths.Clear(); Changed(p); });
+                reset.Enabled = p.Cfg.Widths.Count > 0;
+                layout.DropDownItems.Add(reset);
+                menu.Items.Add(layout);
+            }
             if (p.Cfg.Style == 1) menu.Items.Add(Item("Mostrar barras", p.Cfg.Bars, delegate { p.Cfg.Bars = !p.Cfg.Bars; Changed(p); }));
 
             var size = new ToolStripMenuItem("Tamaño");
@@ -1657,10 +1956,7 @@ namespace MonitorOverlay
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Duplicar panel", false, delegate
             {
-                var c = new PanelConfig();
-                c.FontName = p.Cfg.FontName; c.FontBold = p.Cfg.FontBold; c.Style = p.Cfg.Style; c.Rows = p.Cfg.Rows; c.X = p.Cfg.X + 30; c.Y = p.Cfg.Y + 30; c.Scale = p.Cfg.Scale; c.Width = p.Cfg.Width;
-                c.Horizontal = p.Cfg.Horizontal; c.Bars = p.Cfg.Bars; c.Opacity = p.Cfg.Opacity;
-                c.Metrics.AddRange(p.Cfg.Metrics);
+                var c = AppConfig.Copy(p.Cfg); c.X += 30; c.Y += 30;
                 Cfg.Panels.Add(c); Open(c); Cfg.Save();
             }));
             var del = Item("Eliminar este panel", false, delegate
@@ -1723,6 +2019,7 @@ namespace MonitorOverlay
 
         void AddGeneral(ToolStripItemCollection it)
         {
+            it.Add(ProfileMenu());
             var l = Item("Fijar para jugar (los clics lo atraviesan)", Cfg.Locked, delegate { SetLocked(!Cfg.Locked); });
             l.ShortcutKeyDisplayString = "Ctrl+Shift+F9";
             it.Add(l);
@@ -1882,7 +2179,7 @@ namespace MonitorOverlay
 
                 int e = 200 + osd * 4, pid = Process.GetCurrentProcess().Id;
                 r.Write(0, 0x52545353); r.Write(4, 0x20015); r.Write(8, appE); r.Write(12, e); r.Write(16, 4); r.Write(20, osd); r.Write(24, 200); r.Write(28, 4);
-                r.Write(e, pid); r.Write(e + 264, 4); r.Write(e + 276, 67); r.Write(e + 280, 14600); r.Write(e + 9224, 1920); r.Write(e + 9228, 1080);
+                r.Write(e, pid); Text(r, e + 4, "C:\\Juegos\\prueba.exe"); r.Write(e + 264, 4); r.Write(e + 276, 67); r.Write(e + 280, 14600); r.Write(e + 9224, 1920); r.Write(e + 9228, 1080);
                 bool playing = true;
                 using (var clock = new System.Threading.Timer(delegate { if (playing) { r.Write(e + 268, Environment.TickCount - 1000); r.Write(e + 272, Environment.TickCount); } }, null, 0, 30))
                 {
@@ -1906,12 +2203,41 @@ namespace MonitorOverlay
                             }
                         }
                     p.Cfg.FontName = ""; p.Cfg.Style = 0; p.Cfg.Scale = 1;
-                    app.ShowPanelMenu(p); Pump(400); app.CloseMenu();
+                    p.Cfg.Style = 1; p.Cfg.Columns = 1; int w1, w2, w3, h1, h2;
+                    using (var b = p.Render()) { w1 = b.Width; h1 = b.Height; }
+                    p.Cfg.Columns = 2; using (var b = p.Render()) { w2 = b.Width; h2 = b.Height; }
+                    Ok(w2 > w1 && h2 < h1, "barras en 2 columnas");
+                    p.SetWidth("col1", 90); using (var b = p.Render()) { w3 = b.Width; b.Save(Path.Combine(dir, "panel-2-columnas.png"), ImageFormat.Png); }
+                    Ok(w3 < w2 && p.EdgeAt(w3 - 1) == 1 && p.EdgeAt(w3 / 4) == -1, "cada columna con su ancho");
+                    p.Cfg.Horizontal = true; using (var b = p.Render()) w1 = b.Width;
+                    p.SetWidth("@cpu", 260); using (var b = p.Render()) { w2 = b.Width; b.Save(Path.Combine(dir, "panel-horizontal.png"), ImageFormat.Png); }
+                    Ok(w2 > w1 + 80, "en horizontal cada barra con su ancho");
+                    app.Cfg.Save(); Ok(AppConfig.Load().Panels[0].Widths.Count == 2, "los anchos se guardan");
+                    p.Cfg.Horizontal = false;
+                    app.ShowPanelMenu(p); Pump(400); app.CloseMenu(); p.Cfg.Style = 0;
                     using (var fp = new FontPicker("Consolas", true)) { fp.Show(); Pump(300); Ok(fp.FontFace == "Consolas", "elegir letra"); }
                     app.SetGameMode(2); Pump(1500);
                     Ok(Read(r, slot1 + 256, 256) == "MonitorOverlay" && Read(r, slot1 + 512, 4096).Contains("RTX 4060"), "escribe en RivaTuner");
                     app.SetGameMode(1); Pump(1500);
                     Ok(Read(r, slot1 + 256, 256) == "" && p.Visible, "vuelve al panel propio");
+                    Ok(app.GameSlow.Exe == "prueba.exe", "reconoce el .exe del juego");
+                    p = app.Panels[0]; p.Cfg.X = 111; p.Cfg.Style = 0; p.Cfg.FontName = ""; app.Cfg.Save();
+                    app.NewProfile("Otro"); Pump(200);
+                    var q = app.Panels[0]; Ok(q != p && q.Cfg.X == 111, "el perfil nuevo copia lo actual");
+                    q.Cfg.X = 222; q.Cfg.Style = 1; q.Cfg.FontName = "Consolas"; app.SetGameMode(1); app.Cfg.Save();
+                    app.UseProfile(app.Cfg.Find("Principal")); Pump(200);
+                    Ok(app.Panels[0].Cfg.X == 111 && app.Panels[0].Cfg.Style == 0, "cada perfil guarda lo suyo");
+                    app.UseProfile(app.Cfg.Find("otro")); Pump(200);
+                    Ok(app.Panels.Count == 1 && app.Panels[0].Cfg.X == 222 && app.Panels[0].Cfg.FontName == "Consolas" && app.Panels[0].Visible, "vuelve al otro perfil");
+                    var saved = AppConfig.Load();
+                    Ok(saved.ActiveProfile == "Otro" && saved.Panels[0].X == 222 && saved.Find("Principal").Panels[0].X == 111, "los perfiles quedan guardados");
+                    app.LinkGame(app.Cfg.Find("Principal"), "prueba.exe");
+                    var gi = new GameInfo(); gi.Pid = 999999; gi.Exe = "PRUEBA.EXE";
+                    Ok(app.AutoProfile(gi) && app.Cfg.ActiveProfile == "Principal", "el juego activa su perfil");
+                    Pump(2500); Ok(app.Cfg.ActiveProfile == "Otro", "al cerrar el juego vuelve el perfil anterior");
+                    app.DeleteProfile(app.Cfg.Find("Principal")); Ok(AppConfig.Load().Profiles.Count == 1, "elimina un perfil");
+                    using (var nb = new NameBox("Prueba", "Perfil 2", delegate { return null; })) { nb.Show(); Pump(200); Ok(nb.Value == "Perfil 2", "ventana de nombre"); }
+                    p = app.Panels[0];
                     playing = false; Pump(4500);
                     Ok(app.GameSlow == null && p.Visible, "sigue funcionando sin juego");
                     app.Cfg.Save(); Ok(AppConfig.Load().GameMode == 1, "guarda la configuracion");
