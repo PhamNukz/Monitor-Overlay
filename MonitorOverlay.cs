@@ -601,6 +601,7 @@ namespace MonitorOverlay
             FromAb(s, "ramapp", @"^RAM usage \\ process$", false);
         }
 
+        static int appPid, appTick; static double appVram = -1;
         public static Snapshot Collect(int gamePid)
         {
             Snapshot s = Afterburner.Read();
@@ -632,7 +633,12 @@ namespace MonitorOverlay
 
             if (gamePid != 0)
             {
-                if (!s.V.ContainsKey("vramapp")) { double mb = ProcessVram.Mb(gamePid); if (mb >= 0) s.V["vramapp"] = mb; }
+                if (!s.V.ContainsKey("vramapp")) 
+                {
+                    // es la consulta mas cara: cada 3 segundos basta
+                    if (gamePid != appPid || unchecked(Environment.TickCount - appTick) >= 2900) { appVram = ProcessVram.Mb(gamePid); appPid = gamePid; appTick = Environment.TickCount; }
+                    if (appVram >= 0) s.V["vramapp"] = appVram;
+                }
                 if (!s.V.ContainsKey("ramapp"))
                     try { using (var p = Process.GetProcessById(gamePid)) s.V["ramapp"] = p.WorkingSet64 / 1048576.0; } catch { }
             }
@@ -1645,7 +1651,7 @@ namespace MonitorOverlay
             Cfg = AppConfig.Load();
             GameSlow = Rtss.Read();
             if (GameSlow != null) gamePid = GameSlow.Pid;
-            Last = Collector.Collect(gamePid);
+            Last = Collector.Collect(NeedsGameMemory() ? gamePid : 0);
             foreach (var p in Cfg.Panels) Open(p);
             // los sensores se leen en otro hilo para que mover el panel sea fluido
             var th = new Thread(delegate()
@@ -1656,7 +1662,7 @@ namespace MonitorOverlay
                     if (stop) break;
                     try
                     {
-                        if (!moved && !hidden) Last = Collector.Collect(gamePid);
+                        if (!moved && !hidden) Last = Collector.Collect(NeedsGameMemory() ? gamePid : 0);
                         if ((useRtss || Cfg.GameMode == 2) && !hidden)
                         {
                             int rows = Cfg.Panels.Count > 0 ? Cfg.Panels[0].Rows : 127;
@@ -1800,6 +1806,15 @@ namespace MonitorOverlay
 
         public List<Panel> Panels { get { return panels; } }
         public void CloseMenu() { if (menu != null) menu.Close(); }
+
+        // la memoria que usa el juego solo sale en el diseno RivaTuner
+        bool NeedsGameMemory()
+        {
+            if (useRtss || Cfg.GameMode == 2) return true;
+            var list = Cfg.Panels;
+            for (int i = 0; i < list.Count; i++) if (list[i].Style == 0 && (list[i].Rows & 24) != 0) return true;
+            return false;
+        }
 
         // ---- Perfiles ----
         static bool Running(int pid)

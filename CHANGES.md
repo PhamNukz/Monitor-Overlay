@@ -1,3 +1,4 @@
 - Mueve cada barra a la casilla que quieras: clic derecho → "Mover barras de lugar", o arrástrala con Ctrl apretado
 - Si la casilla está ocupada, las dos barras se intercambian
 - Se pueden agregar filas y dejar casillas vacías
+- Menos consultas al sistema para gastar menos recursos
