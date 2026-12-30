@@ -1,4 +1,1 @@
-- Mueve cada barra a la casilla que quieras: clic derecho → "Mover barras de lugar", o arrástrala con Ctrl apretado
-- Si la casilla está ocupada, las dos barras se intercambian
-- Se pueden agregar filas y dejar casillas vacías
-- Menos consultas al sistema para gastar menos recursos
+- Tus perfiles ahora tienen una copia de respaldo automática: se recuperan si el archivo se daña o si abres una versión antigua

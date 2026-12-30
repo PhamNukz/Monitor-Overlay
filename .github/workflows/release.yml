@@ -33,6 +33,27 @@ jobs:
           Start-Sleep 8
           if ($p.HasExited) { throw "Se cerró al abrir (código $($p.ExitCode))" }
           $p.Kill()
+      - name: Actualizar desde la versión publicada sin perder perfiles
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $d = "$env:APPDATA\MonitorOverlay"; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $d | Out-Null
+          $panel = '<Panels><PanelConfig><X>{0}</X><Metrics><string>@fps</string></Metrics></PanelConfig></Panels>'
+          $xml = '<?xml version="1.0"?><AppConfig><ActiveProfile>Dos</ActiveProfile><Profiles><Profile><Name>Uno</Name>' + ($panel -f 11) + '</Profile><Profile><Name>Dos</Name>' + ($panel -f 22) + '</Profile></Profiles><Version>3</Version></AppConfig>'
+          Set-Content "$d\config.xml" $xml -Encoding utf8
+          New-Item -ItemType Directory anterior | Out-Null
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern MonitorOverlay.exe --dir anterior
+          foreach ($exe in '.\anterior\MonitorOverlay.exe', '.\MonitorOverlay.exe') {
+            $p = Start-Process $exe -PassThru; Start-Sleep 7
+            if ($p.HasExited) { throw "$exe se cerró al abrir" }
+            $p.Kill(); $p.WaitForExit()
+            [xml]$c = Get-Content "$d\config.xml" -Raw
+            $n = @($c.AppConfig.Profiles.Profile | ForEach-Object { $_.Name + '=' + $_.Panels.PanelConfig.X }) -join ','
+            Write-Host "::notice::Perfiles tras abrir ${exe}: $n"
+            if ($n -ne 'Uno=11,Dos=22') { throw "Se perdieron perfiles: $n" }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: prueba, path: prueba }

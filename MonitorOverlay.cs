@@ -25,7 +25,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Monitor Overlay")]
 [assembly: AssemblyProduct("Monitor Overlay")]
 // La version vive solo aqui. La publicacion y el actualizador la leen de esta linea.
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 namespace MonitorOverlay
 {
@@ -80,16 +80,33 @@ namespace MonitorOverlay
         public static string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MonitorOverlay");
         public static string FilePath { get { return Path.Combine(Folder, "config.xml"); } }
 
+        public static string BackupPath { get { return Path.Combine(Folder, "config-respaldo.xml"); } }
+
+        static AppConfig ReadFile(string path)
+        {
+            for (int i = 0; i < 5; i++)
+                try
+                {
+                    if (!File.Exists(path)) return null;
+                    using (var s = File.OpenRead(path)) return (AppConfig)new XmlSerializer(typeof(AppConfig)).Deserialize(s);
+                }
+                catch (IOException) { Thread.Sleep(150); }       // ocupado por un antivirus o por la version anterior al cerrarse
+                catch { return null; }                            // contenido danado
+            return null;
+        }
+
         public static AppConfig Load()
         {
-            AppConfig c = null;
-            try
+            // Los perfiles no se pueden perder: si config.xml esta danado, o lo guardo una version antigua
+            // que no conoce los perfiles, se recuperan de la copia de respaldo.
+            AppConfig c = ReadFile(FilePath);
+            if (c == null && File.Exists(FilePath))
+                try { File.Copy(FilePath, Path.Combine(Folder, "config-ilegible.xml"), true); } catch { }
+            if (c == null || c.Profiles.Count == 0)
             {
-                if (File.Exists(FilePath))
-                    using (var s = File.OpenRead(FilePath))
-                        c = (AppConfig)new XmlSerializer(typeof(AppConfig)).Deserialize(s);
+                AppConfig b = ReadFile(BackupPath);
+                if (b != null && b.Profiles.Count > 0) c = b;
             }
-            catch { c = null; }
             if (c == null) c = new AppConfig();
             if (c.Panels.Count == 0)
             {
@@ -168,9 +185,10 @@ namespace MonitorOverlay
                 Store();
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 string tmp = FilePath + ".tmp";
-                using (var s = File.Create(tmp)) new XmlSerializer(typeof(AppConfig)).Serialize(s, this);
-                File.Copy(tmp, FilePath, true);
-                File.Delete(tmp);
+                using (var s = File.Create(tmp)) { new XmlSerializer(typeof(AppConfig)).Serialize(s, this); s.Flush(true); }
+                // primero el respaldo y despues el original: siempre queda al menos uno completo en el disco
+                if (Profiles.Count > 0) File.Copy(tmp, BackupPath, true);
+                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null); else File.Move(tmp, FilePath);
             }
             catch { }
         }
@@ -1649,6 +1667,7 @@ namespace MonitorOverlay
         public App()
         {
             Cfg = AppConfig.Load();
+            Cfg.Save();          // deja el respaldo hecho desde el primer inicio
             GameSlow = Rtss.Read();
             if (GameSlow != null) gamePid = GameSlow.Pid;
             Last = Collector.Collect(NeedsGameMemory() ? gamePid : 0);
@@ -2322,6 +2341,53 @@ namespace MonitorOverlay
             return Encoding.Default.GetString(b, 0, z < 0 ? n : z);
         }
 
+        // lo que ve un usuario que actualiza o al que se le dana el archivo
+        static void Profiles()
+        {
+            AppConfig.Folder = Path.Combine(dir, "perfiles"); Directory.CreateDirectory(AppConfig.Folder);
+            // archivo tal como lo guarda la 1.1.0
+            File.WriteAllText(AppConfig.FilePath, "<?xml version=\"1.0\"?><AppConfig><ActiveProfile>Drakensang</ActiveProfile><Profiles>"
+                + "<Profile><Name>Principal</Name><Panels><PanelConfig><Columns>3</Columns><X>10</X><Metrics><string>@fps</string></Metrics></PanelConfig></Panels></Profile>"
+                + "<Profile><Name>Drakensang</Name><Game>dro_client64.exe</Game><Panels><PanelConfig><Columns>2</Columns><X>777</X><FontName>Consolas</FontName><Metrics><string>@fps</string><string>@cpu</string></Metrics></PanelConfig></Panels></Profile>"
+                + "</Profiles><Locked>true</Locked><GameMode>0</GameMode><Version>3</Version></AppConfig>");
+            Func<AppConfig, bool> intact = delegate(AppConfig x)
+            {
+                return x.Profiles.Count == 2 && x.ActiveProfile == "Drakensang" && x.Panels[0].X == 777 && x.Panels[0].FontName == "Consolas"
+                    && x.Panels[0].Columns == 2 && x.Active.Game == "dro_client64.exe" && x.Find("Principal").Panels[0].X == 10;
+            };
+            var c = AppConfig.Load(); Ok(intact(c), "perfiles de la 1.1.0"); c.Save(); c.Save();
+            Ok(intact(AppConfig.Load()), "perfiles despues de guardar");
+            File.WriteAllText(AppConfig.FilePath, "<AppConfig><Prof"); c = AppConfig.Load();
+            Ok(intact(c), "archivo danado: recupera los perfiles"); c.Save();
+            File.WriteAllText(AppConfig.FilePath, ""); Ok(intact(AppConfig.Load()), "archivo vacio: recupera los perfiles");
+            File.Delete(AppConfig.FilePath); Ok(intact(AppConfig.Load()), "archivo borrado: recupera los perfiles");
+            // la 1.0.0 guarda sin la seccion de perfiles
+            File.WriteAllText(AppConfig.FilePath, "<?xml version=\"1.0\"?><AppConfig><Version>2</Version><Panels><PanelConfig><X>5</X></PanelConfig></Panels></AppConfig>");
+            c = AppConfig.Load(); Ok(intact(c), "version antigua: recupera los perfiles"); c.Save();
+            using (File.Open(AppConfig.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Ok(intact(AppConfig.Load()), "archivo ocupado: recupera los perfiles");
+            Ok(intact(AppConfig.Load()), "perfiles al final");
+        }
+
+        // reemplazo real del .exe, con el archivo en uso como cuando la app esta abierta
+        static void Install()
+        {
+            string self = Application.ExecutablePath, pub = Path.Combine(dir, "publicado"), exe = Path.Combine(dir, "app.exe");
+            Directory.CreateDirectory(pub); File.Copy(self, Path.Combine(pub, "MonitorOverlay.exe"), true);
+            byte[] b = File.ReadAllBytes(self); string sha;
+            using (var h = SHA256.Create()) sha = BitConverter.ToString(h.ComputeHash(b)).Replace("-", "");
+            string old = Updater.Prefix; Updater.Prefix = new Uri(pub + "/").AbsoluteUri;
+            try
+            {
+                File.WriteAllBytes(exe, new byte[] { 1, 2, 3 });
+                var u = new Updater();
+                Ok(u.Read("{\"tag_name\":\"v99.0.0\",\"assets\":[{\"name\":\"MonitorOverlay.exe\",\"size\":" + b.Length + ",\"digest\":\"sha256:" + sha
+                    + "\",\"browser_download_url\":\"" + Updater.Prefix + "MonitorOverlay.exe\"}]}"), "lee la version a instalar");
+                using (File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) u.Install(exe);
+                Ok(File.ReadAllBytes(exe).SequenceEqual(b) && File.Exists(exe + ".viejo"), "reemplaza el programa");
+            }
+            finally { Updater.Prefix = old; File.Delete(exe); File.Delete(Path.Combine(pub, "MonitorOverlay.exe")); }
+        }
+
         static void All()
         {
             Program.Testing = true;
@@ -2432,6 +2498,8 @@ namespace MonitorOverlay
                     app.Quit(); Pump(200);
                 }
             }
+            Profiles();
+            Install();
             var u = new Updater();
             var bytes = new byte[] { (byte)'M', (byte)'Z', 1, 2, 3 };
             string hash; using (var h = SHA256.Create()) hash = BitConverter.ToString(h.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
