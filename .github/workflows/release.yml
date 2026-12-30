@@ -29,6 +29,9 @@ jobs:
         timeout-minutes: 1
         shell: pwsh
         run: |
+          $w = Start-Process .\MonitorOverlay.exe -ArgumentList '--esperar' -PassThru; Start-Sleep 5
+          if ($w.HasExited) { throw 'Se cerró al partir en espera' }
+          $w.Kill(); $w.WaitForExit()
           $p = Start-Process .\MonitorOverlay.exe -PassThru
           Start-Sleep 8
           if ($p.HasExited) { throw "Se cerró al abrir (código $($p.ExitCode))" }

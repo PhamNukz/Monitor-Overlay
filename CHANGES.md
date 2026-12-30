@@ -1,2 +1,3 @@
 - Al cerrar el juego, el overlay se cierra si el perfil está vinculado a ese juego; si no, se oculta junto al reloj y vuelve al abrir otro
 - Se puede cambiar en cada perfil: Perfil → "Al cerrar el juego"
+- Nueva opción "Abrir y cerrar junto con el juego": espera junto al reloj y aparece solo cuando se abre el juego vinculado

@@ -29,6 +29,8 @@ Overlay para Windows con los FPS, las temperaturas y el uso de CPU, GPU, VRAM y 
 
 **Al cerrar el juego:** si el perfil está vinculado a ese juego, el overlay se cierra. Si no, se oculta junto al reloj y vuelve al abrir otro juego. Se cambia en *Perfil → Al cerrar el juego*.
 
+**Abrir y cerrar junto con el juego:** con un perfil vinculado, activa esta opción en *Perfil*. El overlay parte con Windows, espera junto al reloj sin panel, aparece cuando se abre el juego y se va cuando lo cierras.
+
 **Diseño de barras:** viene en 2 filas de 3. En *Distribución* eliges otra tabla: 3 filas de 2, 6 filas de 1, 1 fila de 6… Arrastra los separadores para darle a cada columna su propio ancho. Con *Mover barras de lugar*, o con Ctrl apretado, arrastras cada barra a la casilla que quieras; si está ocupada, se intercambian.
 
 **En pantalla completa exclusiva** Windows no deja mostrar otra ventana encima, así que RivaTuner dibuja los datos dentro del juego. El cambio es automático y necesita *Show On-Screen Display* en ON. Ahí se mueve con Ctrl+Shift+Flechas y cambia de tamaño con Ctrl+Shift+RePág / AvPág.

@@ -70,6 +70,7 @@ namespace MonitorOverlay
     public class AppConfig
     {
         public string ActiveProfile = "";
+        public bool OpenWithGame = false;   // espera sin panel junto al reloj hasta que se abra un juego vinculado
         public List<Profile> Profiles = new List<Profile>();
         public bool Locked = false;
         public int IntervalMs = 1000;
@@ -1667,7 +1668,9 @@ namespace MonitorOverlay
         SynchronizationContext ui;
         volatile bool hidden;
 
-        public App()
+        public App() : this(false) { }
+
+        public App(bool wait)
         {
             Cfg = AppConfig.Load();
             Cfg.Save();          // deja el respaldo hecho desde el primer inicio
@@ -1716,7 +1719,9 @@ namespace MonitorOverlay
             timer.Interval = 50;
             timer.Tick += delegate { Tick(); };
             timer.Start();
-            ApplyVisibility();
+            if (wait && Cfg.OpenWithGame && Cfg.Profiles.Any(x => x.Game != "")) EnterWait(); else ApplyVisibility();
+            // si el programa cambio de carpeta o de nombre, el inicio con Windows lo sigue
+            if (!Program.Testing && AutoStartAny() && !AutoStart()) SetAutoStart(true);
 
             ui = SynchronizationContext.Current;
             tray.BalloonTipClicked += delegate { if (updateBalloon) { updateBalloon = false; Update(); } };
@@ -1728,6 +1733,7 @@ namespace MonitorOverlay
         void Tick()
         {
             if (Program.ShowRequest != null && Program.ShowRequest.WaitOne(0) && hidden) { ToggleHidden(); return; }
+            if (waiting) { LookForGame(); return; }
             GameInfo g = Rtss.Read();
             gamePid = g != null ? g.Pid : 0;
             int front = 0; GetWindowThreadProcessId(GetForegroundWindow(), out front);
@@ -1821,6 +1827,7 @@ namespace MonitorOverlay
 
         public void ToggleHidden()
         {
+            if (waiting) LeaveWait();
             hidden = !hidden; autoHidden = false;
             ApplyVisibility();
             wake.Set();
@@ -1855,6 +1862,55 @@ namespace MonitorOverlay
             catch { return true; }       // sin permiso para consultarlo: sigue abierto
         }
 
+        // ---- Abrir y cerrar junto con el juego ----
+        bool waiting;
+        public bool Waiting { get { return waiting; } }
+
+        void EnterWait()
+        {
+            waiting = true; hidden = true; autoHidden = false;
+            playPid = autoPid = seenPid = 0; returnTo = "";
+            timer.Interval = 2000;            // solo mira si ya se abrio el juego
+            keys.GameKeys(false);
+            ApplyVisibility(); TrayText(); wake.Set();
+        }
+
+        void LeaveWait() { waiting = false; timer.Interval = 50; TrayText(); }
+
+        void LookForGame()
+        {
+            foreach (var x in Cfg.Profiles)
+            {
+                if (x.Game == "") continue;
+                int pid = 0;
+                try
+                {
+                    Process[] found = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(x.Game));
+                    if (found.Length > 0) pid = found[0].Id;
+                    foreach (var f in found) f.Dispose();
+                }
+                catch { }
+                if (pid == 0) continue;
+                LeaveWait();
+                hidden = false;
+                playPid = seenPid = pid; playExe = x.Game; playTicks = 0; goneAt = 0;
+                if (x != Cfg.Active) { returnTo = Cfg.ActiveProfile; autoPid = pid; Switch(x); }
+                else { ApplyVisibility(); wake.Set(); }
+                return;
+            }
+        }
+
+        void SetOpenWithGame(bool on)
+        {
+            Cfg.OpenWithGame = on; Cfg.Save();
+            SetAutoStart(on);
+            if (on)
+            {
+                Cfg.Active.OnClose = 0; Cfg.Save(); updateBalloon = false;
+                tray.ShowBalloonTip(7000, "Monitor Overlay", "Desde ahora parte con Windows y espera junto al reloj, sin panel. Aparece al abrir tu juego y se va al cerrarlo.", ToolTipIcon.Info);
+            }
+        }
+
         public void Playing(int pid, string exe, int ticks) { playPid = pid; playExe = exe; playTicks = ticks; goneAt = 0; }
         public bool Hidden { get { return hidden; } }
         public bool Closed { get { return stop; } }
@@ -1887,6 +1943,13 @@ namespace MonitorOverlay
 
             if (action == 1)
             {
+                if (Cfg.OpenWithGame && linked)
+                {
+                    hidden = true;
+                    if (back != null) Switch(back);
+                    EnterWait();
+                    return true;
+                }
                 if (back != null) { Cfg.Store(); Cfg.Use(back); }     // al abrirlo otra vez parte con el perfil de siempre
                 Quit();
                 return true;
@@ -1944,7 +2007,7 @@ namespace MonitorOverlay
 
         void TrayText()
         {
-            string t = "Monitor Overlay - " + Cfg.ActiveProfile;
+            string t = "Monitor Overlay - " + (waiting ? "esperando tu juego" : Cfg.ActiveProfile);
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;    // limite de Windows
         }
 
@@ -2022,6 +2085,10 @@ namespace MonitorOverlay
                 end.DropDownItems.Add(Item(ends[i], act.OnClose == v, delegate { act.OnClose = v; Cfg.Save(); }));
             }
             m.DropDownItems.Add(end);
+            bool anyLink = Cfg.Profiles.Any(x => x.Game != "");
+            var owg = Item(anyLink ? "Abrir y cerrar junto con el juego" : "Abrir y cerrar junto con el juego (vincula un perfil primero)", Cfg.OpenWithGame, delegate { SetOpenWithGame(!Cfg.OpenWithGame); });
+            owg.Enabled = anyLink || Cfg.OpenWithGame;
+            m.DropDownItems.Add(owg);
             var del = Item("Eliminar este perfil", false, delegate
             {
                 if (MessageBox.Show("¿Eliminar el perfil \"" + act.Name + "\"? No se puede deshacer.", "Monitor Overlay",
@@ -2283,8 +2350,13 @@ namespace MonitorOverlay
             catch { MessageBox.Show("No pude abrir MSI Afterburner. Ábrelo desde el menú Inicio.", "Monitor Overlay"); }
         }
 
-        static string AutoValue { get { return "\"" + Application.ExecutablePath + "\""; } }
-        static bool AutoStart()
+        string AutoValue { get { return "\"" + Application.ExecutablePath + "\"" + (Cfg.OpenWithGame ? " --esperar" : ""); } }
+        static bool AutoStartAny()
+        {
+            try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("MonitorOverlay") is string; }
+            catch { return false; }
+        }
+        bool AutoStart()
         {
             try
             {
@@ -2293,7 +2365,7 @@ namespace MonitorOverlay
             }
             catch { return false; }
         }
-        static void SetAutoStart(bool on)
+        void SetAutoStart(bool on)
         {
             try
             {
@@ -2320,7 +2392,7 @@ namespace MonitorOverlay
 
         // aparte de Main para que cualquier error de carga se pueda mostrar
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static void Start() { Application.Run(new App()); }
+        static void Start(bool wait) { Application.Run(new App(wait)); }
 
         static string Log(Exception e)
         {
@@ -2342,14 +2414,14 @@ namespace MonitorOverlay
                     try { first = mutex.WaitOne(15000); } catch (AbandonedMutexException) { first = true; }
                 // abrirlo otra vez cuando estaba oculto lo vuelve a mostrar
                 ShowRequest = new EventWaitHandle(false, EventResetMode.AutoReset, "MonitorOverlay_Show");
-                if (!first) { ShowRequest.Set(); return 0; }
+                if (!first) { if (!args.Contains("--esperar")) ShowRequest.Set(); return 0; }
                 try { File.Delete(Application.ExecutablePath + ".viejo"); } catch { }
                 try { SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += delegate(object o, ThreadExceptionEventArgs e) { Log(e.Exception); };
-                try { Start(); }
+                try { Start(args.Contains("--esperar")); }
                 catch (Exception e)
                 {
                     string file = Log(e);
@@ -2580,6 +2652,15 @@ namespace MonitorOverlay
                     app.Cfg.Active.OnClose = 0; string usual = app.Cfg.ActiveProfile;
                     app.LinkGame(app.Cfg.Add("Juego"), "ping.exe"); one = openGame();
                     gi.Pid = one; gi.Exe = "ping.exe"; Ok(app.AutoProfile(gi) && app.Cfg.ActiveProfile == "Juego", "entra con el perfil vinculado");
+                    app.Cfg.OpenWithGame = true;
+                    app.Playing(one, "ping.exe", 1); Pump(1500); kill(one); Pump(8000);
+                    Ok(app.Waiting && !app.Closed && !app.Panels[0].Visible && app.Cfg.ActiveProfile == usual, "junto con el juego: al cerrarlo queda esperando");
+                    Measure("Esperando el juego", 12, 4);
+                    one = openGame(); Pump(4000);
+                    Ok(!app.Waiting && app.Panels[0].Visible && app.Cfg.ActiveProfile == "Juego", "junto con el juego: aparece al abrirse el proceso");
+                    kill(one); Pump(8000); Ok(app.Waiting, "junto con el juego: vuelve a esperar");
+                    app.ToggleHidden(); Pump(200); Ok(!app.Waiting && app.Panels[0].Visible, "se puede mostrar a mano mientras espera");
+                    app.Cfg.OpenWithGame = false; one = openGame(); gi.Pid = one; app.AutoProfile(gi);
                     app.Playing(one, "ping.exe", 1); Pump(1500); kill(one); Pump(8000);
                     Ok(app.Closed, "vinculado: se cierra con el juego");
                     var after = AppConfig.Load(); Ok(after.Profiles.Count == 2 && after.ActiveProfile == usual, "al cerrarse conserva los perfiles");
