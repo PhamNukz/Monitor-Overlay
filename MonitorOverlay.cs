@@ -927,7 +927,7 @@ namespace MonitorOverlay
 
         public readonly PanelConfig Cfg;
         readonly App app;
-        public const int MaxColumns = 4;
+        public const int MaxColumns = 12;
         const int MinCell = 50, MaxCell = 900;
         // borde derecho de cada columna (pixeles) y a que ancho guardado corresponde
         readonly List<float> edges = new List<float>(); readonly List<string> edgeIds = new List<string>(); readonly List<float> edgeW = new List<float>();
@@ -941,6 +941,12 @@ namespace MonitorOverlay
             var x = Cfg.Widths.FirstOrDefault(y => y.Id == id);
             if (x == null) { x = new CellWidth(); x.Id = id; Cfg.Widths.Add(x); }
             x.W = w;
+        }
+
+        public static string TableName(int count, int columns)
+        {
+            int f = (count + columns - 1) / columns;
+            return f + (f == 1 ? " fila de " : " filas de ") + columns;
         }
 
         public int EdgeAt(int x)
@@ -1913,13 +1919,15 @@ namespace MonitorOverlay
             if (p.Cfg.Style == 1)
             {
                 var layout = new ToolStripMenuItem("Distribución");
-                for (int c = 1; c <= Panel.MaxColumns; c++)
+                // todas las tablas posibles con los sensores elegidos: 6 filas de 1, 3 filas de 2, 2 filas de 3...
+                int count = p.Cfg.Metrics.Count, now = p.Cfg.Horizontal ? count : Math.Min(count, p.Cfg.Columns);
+                for (int c = 1; c <= Math.Min(count, Panel.MaxColumns); c++)
                 {
                     int n = c;
-                    layout.DropDownItems.Add(Item(n == 1 ? "1 columna" : (p.Cfg.Metrics.Count + n - 1) / n + (p.Cfg.Metrics.Count <= n ? " fila de " : " filas de ") + n, !p.Cfg.Horizontal && p.Cfg.Columns == n,
-                        delegate { p.Cfg.Horizontal = false; p.Cfg.Columns = n; Changed(p); }));
+                    layout.DropDownItems.Add(Item(Panel.TableName(count, n), now == n,
+                        delegate { p.Cfg.Horizontal = n == count && n > 1; p.Cfg.Columns = n; Changed(p); }));
                 }
-                layout.DropDownItems.Add(Item("Todo en una fila", p.Cfg.Horizontal, delegate { p.Cfg.Horizontal = true; Changed(p); }));
+                if (count == 0) layout.Enabled = false;
                 layout.DropDownItems.Add(new ToolStripSeparator());
                 var reset = Item("Restablecer anchos", false, delegate { p.Cfg.Widths.Clear(); Changed(p); });
                 reset.Enabled = p.Cfg.Widths.Count > 0;
@@ -2204,6 +2212,8 @@ namespace MonitorOverlay
                     p.Cfg.Style = 1; p.Cfg.Columns = 1; int w1, w2, w3, h1, h2;
                     using (var b = p.Render()) { w1 = b.Width; h1 = b.Height; }
                     p.Cfg.Columns = 3; using (var b = p.Render()) { Ok(p.Cfg.Metrics.Count == 6 && b.Width > w1 && Math.Abs(b.Height - (h1 - 10) / 3 - 10) <= 1, "barras en 2 filas de 3"); b.Save(Path.Combine(dir, "panel-2x3.png"), ImageFormat.Png); }
+                    Ok(Panel.TableName(6, 2) == "3 filas de 2" && Panel.TableName(6, 3) == "2 filas de 3" && Panel.TableName(6, 6) == "1 fila de 6" && Panel.TableName(7, 3) == "3 filas de 3", "nombres de las tablas");
+                    for (int c = 1; c <= 6; c++) { p.Cfg.Columns = c; using (var b = p.Render()) Ok(Math.Abs(b.Height - (10 + 27 * ((6 + c - 1) / c))) <= 1, "tabla de " + c + " columnas"); }
                     p.Cfg.Columns = 2; using (var b = p.Render()) { w2 = b.Width; h2 = b.Height; }
                     Ok(w2 > w1 && h2 < h1, "barras en 2 columnas");
                     p.SetWidth("col1", 90); using (var b = p.Render()) { w3 = b.Width; b.Save(Path.Combine(dir, "panel-2-columnas.png"), ImageFormat.Png); }
