@@ -37,7 +37,7 @@ namespace MonitorOverlay
 
     public class PanelConfig
     {
-        public int Columns = 1;          // diseno de barras en vertical
+        public int Columns = 3;          // diseno de barras en vertical
         public List<CellWidth> Widths = new List<CellWidth>();   // anchos elegidos: "col0", "col1"... o el sensor en horizontal
         public int Style = 0;            // 0 = RivaTuner (letra pixelada), 1 = barras
         public int Rows = 127;           // lineas visibles del diseno RivaTuner (bits)
@@ -99,6 +99,11 @@ namespace MonitorOverlay
             {
                 foreach (var p in c.Panels) if (!p.Metrics.Contains("@fps")) p.Metrics.Insert(0, "@fps");
                 c.Version = 2;
+            }
+            if (c.Version < 3)      // las barras pasan a ser 2 filas de 3
+            {
+                foreach (var p in c.Panels.Concat(c.Profiles.SelectMany(x => x.Panels))) if (p.Columns == 1) p.Columns = 3;
+                c.Version = 3;
             }
             c.OsdSize = Math.Max(30, Math.Min(400, c.OsdSize)); c.OsdX = Math.Max(0, c.OsdX); c.OsdY = Math.Max(0, c.OsdY);
             c.IntervalMs = Math.Max(250, Math.Min(5000, c.IntervalMs));
@@ -1206,17 +1211,16 @@ namespace MonitorOverlay
                     }
                     else
                     {
-                        // tabla: en horizontal cada sensor es una columna; en vertical se llena de arriba hacia abajo
+                        // tabla: en horizontal cada sensor es una columna
                         ncols = Cfg.Horizontal ? rows.Count : Math.Min(Cfg.Columns, rows.Count);
                         perCol = Cfg.Horizontal ? 1 : (rows.Count + ncols - 1) / ncols;
-                        int at = 0;      // si no calza exacto, las primeras columnas llevan uno mas
-                        for (int c = 0; c < ncols; c++)
-                            for (int q = 0; q < rows.Count / ncols + (c < rows.Count % ncols ? 1 : 0); q++) colOf[at++] = c;
+                        // 2 columnas: una mitad en cada una. 3 o mas: se lee por filas, de izquierda a derecha
+                        for (int i = 0; i < rows.Count; i++) colOf[i] = ncols == 2 ? i / perCol : i % ncols;
                         w = pad * 2 - gap;
                         for (int c = 0; c < ncols; c++)
                         {
                             string id = Cfg.Horizontal ? Cfg.Metrics[c] : "col" + c;
-                            float natural = Cfg.Horizontal ? 0 : (Cfg.Width - 20) * k, least = 0;
+                            float natural = Cfg.Horizontal ? 0 : ncols > 1 ? 150 * k : (Cfg.Width - 20) * k, least = 0;
                             for (int i = 0; i < rows.Count; i++)
                             {
                                 if (colOf[i] != c) continue;
@@ -1254,11 +1258,13 @@ namespace MonitorOverlay
                     if (message != null) DrawText(g, message, fLabel, Color.FromArgb(255, 193, 84), pad, h / 2 - fLabel.Height / 2f, sf);
                     else
                     {
-                        float x = pad, y = 5 * k;
+                        var left = new float[ncols];
+                        for (int c = 0; c < ncols; c++) left[c] = c == 0 ? pad : left[c - 1] + cols[c - 1] + gap;
                         for (int i = 0; i < rows.Count; i++)
                         {
                             var r = rows[i];
-                            float cw = cols[colOf[i]];
+                            float cw = cols[colOf[i]], x = left[colOf[i]];
+                            float y = 5 * k + rowH * (ncols == 2 ? i % perCol : i / ncols);
                             float vw = g.MeasureString(r.Text, fValue, 9999, sf).Width;
                             float textH = 21 * k;
                             string label = Fit(g, r.Label, fLabel, cw - vw - 6 * k, sf);
@@ -1275,7 +1281,6 @@ namespace MonitorOverlay
                                     using (var p = Round(new RectangleF(x, track.Y, Math.Max(fw, track.Height), track.Height), track.Height / 2))
                                     using (var b = new SolidBrush(LevelColor(r.Level))) g.FillPath(b, p);
                             }
-                            if (i + 1 < rows.Count && colOf[i + 1] != colOf[i]) { x += cw + gap; y = 5 * k; } else y += rowH;
                         }
                         if (hover && !app.Cfg.Locked)      // separadores que se pueden arrastrar
                             using (var pen = new Pen(Color.FromArgb(130, 94, 214, 180), Math.Max(1f, k)))
@@ -1911,10 +1916,10 @@ namespace MonitorOverlay
                 for (int c = 1; c <= Panel.MaxColumns; c++)
                 {
                     int n = c;
-                    layout.DropDownItems.Add(Item(n == 1 ? "Vertical, 1 columna" : "Vertical, " + n + " columnas", !p.Cfg.Horizontal && p.Cfg.Columns == n,
+                    layout.DropDownItems.Add(Item(n == 1 ? "1 columna" : (p.Cfg.Metrics.Count + n - 1) / n + (p.Cfg.Metrics.Count <= n ? " fila de " : " filas de ") + n, !p.Cfg.Horizontal && p.Cfg.Columns == n,
                         delegate { p.Cfg.Horizontal = false; p.Cfg.Columns = n; Changed(p); }));
                 }
-                layout.DropDownItems.Add(Item("Horizontal, una fila", p.Cfg.Horizontal, delegate { p.Cfg.Horizontal = true; Changed(p); }));
+                layout.DropDownItems.Add(Item("Todo en una fila", p.Cfg.Horizontal, delegate { p.Cfg.Horizontal = true; Changed(p); }));
                 layout.DropDownItems.Add(new ToolStripSeparator());
                 var reset = Item("Restablecer anchos", false, delegate { p.Cfg.Widths.Clear(); Changed(p); });
                 reset.Enabled = p.Cfg.Widths.Count > 0;
@@ -1954,18 +1959,11 @@ namespace MonitorOverlay
             }
             menu.Items.Add(op);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(Item("Duplicar panel", false, delegate
-            {
-                var c = AppConfig.Copy(p.Cfg); c.X += 30; c.Y += 30;
-                Cfg.Panels.Add(c); Open(c); Cfg.Save();
-            }));
             var del = Item("Eliminar este panel", false, delegate
             {
                 Cfg.Panels.Remove(p.Cfg); panels.Remove(p); Cfg.Save(); p.Close();
             });
-            del.Enabled = panels.Count > 1;
-            menu.Items.Add(del);
-            menu.Items.Add(new ToolStripSeparator());
+            if (panels.Count > 1) { menu.Items.Add(del); menu.Items.Add(new ToolStripSeparator()); }
             AddGeneral(menu.Items);
 
             Panel.SetForegroundWindow(p.Handle);
@@ -2205,6 +2203,7 @@ namespace MonitorOverlay
                     p.Cfg.FontName = ""; p.Cfg.Style = 0; p.Cfg.Scale = 1;
                     p.Cfg.Style = 1; p.Cfg.Columns = 1; int w1, w2, w3, h1, h2;
                     using (var b = p.Render()) { w1 = b.Width; h1 = b.Height; }
+                    p.Cfg.Columns = 3; using (var b = p.Render()) { Ok(p.Cfg.Metrics.Count == 6 && b.Width > w1 && Math.Abs(b.Height - (h1 - 10) / 3 - 10) <= 1, "barras en 2 filas de 3"); b.Save(Path.Combine(dir, "panel-2x3.png"), ImageFormat.Png); }
                     p.Cfg.Columns = 2; using (var b = p.Render()) { w2 = b.Width; h2 = b.Height; }
                     Ok(w2 > w1 && h2 < h1, "barras en 2 columnas");
                     p.SetWidth("col1", 90); using (var b = p.Render()) { w3 = b.Width; b.Save(Path.Combine(dir, "panel-2-columnas.png"), ImageFormat.Png); }
