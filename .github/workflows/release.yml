@@ -16,11 +16,11 @@ jobs:
         shell: cmd
         run: compilar.bat
       - name: Abrir y usar el programa
-        timeout-minutes: 3
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $p = Start-Process .\MonitorOverlay.exe -ArgumentList '--probar', "$pwd\prueba" -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'No terminó' }
+          if (-not $p.WaitForExit(220000)) { $p.Kill(); throw 'No terminó' }
           Get-Content prueba\detalle.txt
           if (Test-Path prueba\consumo.txt) { Get-Content prueba\consumo.txt | ForEach-Object { Write-Host "::notice::$_" } }
           $r = Get-Content prueba\resultado.txt -Raw; Write-Host $r

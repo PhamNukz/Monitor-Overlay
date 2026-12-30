@@ -1,1 +1,2 @@
-- Tus perfiles ahora tienen una copia de respaldo automática: se recuperan si el archivo se daña o si abres una versión antigua
+- Al cerrar el juego, el overlay se cierra si el perfil está vinculado a ese juego; si no, se oculta junto al reloj y vuelve al abrir otro
+- Se puede cambiar en cada perfil: Perfil → "Al cerrar el juego"

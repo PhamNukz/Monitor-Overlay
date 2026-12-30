@@ -25,7 +25,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Monitor Overlay")]
 [assembly: AssemblyProduct("Monitor Overlay")]
 // La version vive solo aqui. La publicacion y el actualizador la leen de esta linea.
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace MonitorOverlay
 {
@@ -59,6 +59,8 @@ namespace MonitorOverlay
     {
         public string Name = "Principal";
         public string Game = "";         // .exe que lo activa solo; "" = solo a mano
+        // al cerrar el juego: 0 = automatico (vinculado: cierra; sin vincular: oculta), 1 = cerrar, 2 = ocultar, 3 = dejar a la vista
+        public int OnClose = 0;
         public bool Locked = false;
         public int GameMode = 0, OsdX = 10, OsdY = 10, OsdSize = 100;
         public List<PanelConfig> Panels = new List<PanelConfig>();
@@ -1648,6 +1650,7 @@ namespace MonitorOverlay
         volatile int gamePid; volatile bool stop;
         int lastSlow, ticks, lastGame, awayTicks;
         string lastExe = "", returnTo = ""; int autoPid, seenPid;
+        int playPid, playTicks, goneAt; string playExe = ""; bool autoHidden;
         volatile bool useRtss; bool exclusive;
         [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
         readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -1732,6 +1735,14 @@ namespace MonitorOverlay
             {
                 lastGame = g.Pid;
                 if (g.Exe != "") lastExe = g.Exe;
+                if (playPid != g.Pid) { playPid = g.Pid; playExe = g.Exe; playTicks = 0; }
+                playTicks++; goneAt = 0;
+                if (autoHidden)                 // se habia ocultado al cerrar el juego: vuelve al abrir otro
+                {
+                    autoHidden = false; hidden = false;
+                    if (!AutoProfile(g)) { ApplyVisibility(); wake.Set(); }
+                    return;
+                }
                 if (AutoProfile(g)) return;
             }
             // si el juego deja de dibujar un momento (pantalla de carga) sigue contando como juego
@@ -1757,7 +1768,8 @@ namespace MonitorOverlay
             if (slow)
             {
                 lastSlow = Environment.TickCount; GameSlow = g;
-                if (autoPid != 0 && !Running(autoPid))      // se cerro el juego: vuelve al perfil que habia antes
+                if (playPid != 0 && CheckGameClosed()) return;
+                if (autoPid != 0 && autoPid != playPid && !Running(autoPid))      // se cerro el juego: vuelve al perfil que habia antes
                 {
                     Profile back = Cfg.Find(returnTo);
                     autoPid = 0; returnTo = "";
@@ -1807,9 +1819,9 @@ namespace MonitorOverlay
             foreach (var p in panels) p.ApplyLock();
         }
 
-        void ToggleHidden()
+        public void ToggleHidden()
         {
-            hidden = !hidden;
+            hidden = !hidden; autoHidden = false;
             ApplyVisibility();
             wake.Set();
         }
@@ -1843,6 +1855,54 @@ namespace MonitorOverlay
             catch { return true; }       // sin permiso para consultarlo: sigue abierto
         }
 
+        public void Playing(int pid, string exe, int ticks) { playPid = pid; playExe = exe; playTicks = ticks; goneAt = 0; }
+        public bool Hidden { get { return hidden; } }
+        public bool Closed { get { return stop; } }
+
+        // Espera unos segundos tras cerrarse el juego: algunos se reinician solos o tienen otra ventana abierta
+        bool CheckGameClosed()
+        {
+            if (Running(playPid)) { goneAt = 0; return false; }
+            int now = Environment.TickCount;
+            if (goneAt == 0) { goneAt = now == 0 ? 1 : now; return false; }
+            if (unchecked(now - goneAt) < 4000) return false;
+            goneAt = 0;
+            try
+            {
+                Process[] same = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(playExe));
+                int other = same.Length > 0 ? same[0].Id : 0;
+                foreach (var x in same) x.Dispose();
+                if (other != 0) { if (autoPid == playPid) autoPid = other; seenPid = playPid = other; return false; }
+            }
+            catch { }
+
+            int ticks = playTicks, pid = playPid;
+            playPid = 0; playTicks = 0;
+            Profile act = Cfg.Active;
+            bool linked = act.Game != "" && string.Equals(act.Game, playExe, StringComparison.OrdinalIgnoreCase);
+            // RivaTuner tambien ve programas que no son juegos: sin vinculo, solo cuenta si estuvo al frente 10 segundos
+            int action = !linked && ticks < 200 ? 3 : act.OnClose != 0 ? act.OnClose : linked ? 1 : 2;
+            Profile back = null;
+            if (autoPid == pid && pid != 0) { back = Cfg.Find(returnTo); autoPid = 0; returnTo = ""; if (back == act) back = null; }
+
+            if (action == 1)
+            {
+                if (back != null) { Cfg.Store(); Cfg.Use(back); }     // al abrirlo otra vez parte con el perfil de siempre
+                Quit();
+                return true;
+            }
+            if (action == 2 && !hidden)
+            {
+                hidden = true; autoHidden = true;
+                if (back != null) Switch(back); else { ApplyVisibility(); wake.Set(); }
+                updateBalloon = false;
+                tray.ShowBalloonTip(4000, "Monitor Overlay", "Se ocultó porque cerraste el juego. Vuelve solo al abrir uno, o con Ctrl+Shift+F10.", ToolTipIcon.Info);
+                return true;
+            }
+            if (back != null) { Switch(back); return true; }
+            return false;
+        }
+
         // Al entrar a un juego que tiene perfil, lo activa. Una vez por partida: si lo cambias a mano, se respeta.
         public bool AutoProfile(GameInfo g)
         {
@@ -1863,6 +1923,7 @@ namespace MonitorOverlay
             foreach (var p in panels) p.Close();
             panels.Clear();
             foreach (var c in Cfg.Panels) Open(c);
+            if (hidden) foreach (var p in panels) p.Visible = false;
             useRtss = false;             // el siguiente ciclo decide quien dibuja
             Cfg.Save();
             TrayText();
@@ -1953,6 +2014,14 @@ namespace MonitorOverlay
                 link.Enabled = exe != "";
                 m.DropDownItems.Add(link);
             }
+            var end = new ToolStripMenuItem("Al cerrar el juego");
+            string[] ends = { act.Game != "" ? "Automático: cerrar el overlay" : "Automático: ocultarlo junto al reloj", "Cerrar el overlay", "Ocultarlo junto al reloj", "Dejarlo a la vista" };
+            for (int i = 0; i < ends.Length; i++)
+            {
+                int v = i;
+                end.DropDownItems.Add(Item(ends[i], act.OnClose == v, delegate { act.OnClose = v; Cfg.Save(); }));
+            }
+            m.DropDownItems.Add(end);
             var del = Item("Eliminar este perfil", false, delegate
             {
                 if (MessageBox.Show("¿Eliminar el perfil \"" + act.Name + "\"? No se puede deshacer.", "Monitor Overlay",
@@ -2495,7 +2564,27 @@ namespace MonitorOverlay
                     playing = false; Pump(4500);
                     Ok(app.GameSlow == null && p.Visible, "sigue funcionando sin juego");
                     app.Cfg.Save(); Ok(AppConfig.Load().GameMode == 1, "guarda la configuracion");
-                    app.Quit(); Pump(200);
+
+                    // cerrar el juego: sin vincular se oculta, vinculado se cierra
+                    Func<int> openGame = delegate { using (var x = Process.Start(psi)) return x.Id; };
+                    Action<int> kill = delegate(int id) { using (var x = Process.GetProcessById(id)) { x.Kill(); x.WaitForExit(5000); } };
+                    app.Cfg.Active.Game = ""; app.Cfg.Active.OnClose = 0;
+                    int one = openGame(); app.Playing(one, "ping.exe", 20); Pump(1500); kill(one); Pump(7000);
+                    Ok(!app.Hidden && !app.Closed, "un programa abierto un momento no lo oculta");
+                    one = openGame(); int two = openGame(); app.Playing(one, "ping.exe", 500); Pump(1500); Ok(!app.Hidden, "con el juego abierto sigue a la vista");
+                    kill(one); Pump(7000); Ok(!app.Hidden, "con otra ventana del juego abierta sigue a la vista");
+                    kill(two); Pump(7000); Ok(app.Hidden && !app.Panels[0].Visible && !app.Closed, "sin vincular: se oculta al cerrar el juego");
+                    app.ToggleHidden(); Ok(app.Panels[0].Visible, "se puede volver a mostrar");
+                    app.Cfg.Active.OnClose = 3; one = openGame(); app.Playing(one, "ping.exe", 500); Pump(1500); kill(one); Pump(7000);
+                    Ok(!app.Hidden && !app.Closed, "opcion: dejarlo a la vista");
+                    app.Cfg.Active.OnClose = 0; string usual = app.Cfg.ActiveProfile;
+                    app.LinkGame(app.Cfg.Add("Juego"), "ping.exe"); one = openGame();
+                    gi.Pid = one; gi.Exe = "ping.exe"; Ok(app.AutoProfile(gi) && app.Cfg.ActiveProfile == "Juego", "entra con el perfil vinculado");
+                    app.Playing(one, "ping.exe", 1); Pump(1500); kill(one); Pump(8000);
+                    Ok(app.Closed, "vinculado: se cierra con el juego");
+                    var after = AppConfig.Load(); Ok(after.Profiles.Count == 2 && after.ActiveProfile == usual, "al cerrarse conserva los perfiles");
+                    if (!app.Closed) app.Quit();
+                    Pump(200);
                 }
             }
             Profiles();
