@@ -1,0 +1,56 @@
+# Cada cambio se compila y se prueba en Windows. Para publicar: Actions > Release > Run workflow.
+# Publica la versión que indica el código, solo si la prueba pasó. La app avisa sola a quienes ya la tienen.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, pruebas]
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar
+        shell: cmd
+        run: compilar.bat
+      - name: Abrir y usar el programa
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $p = Start-Process .\MonitorOverlay.exe -ArgumentList '--probar', "$pwd\prueba" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'No terminó' }
+          Get-Content prueba\detalle.txt
+          $r = Get-Content prueba\resultado.txt -Raw; Write-Host $r
+          if ($r -ne 'OK') { exit 1 }
+      - name: Abrirlo como lo abre un usuario
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $p = Start-Process .\MonitorOverlay.exe -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw "Se cerró al abrir (código $($p.ExitCode))" }
+          $p.Kill()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: prueba, path: prueba }
+      - uses: actions/upload-artifact@v4
+        with: { name: exe, path: MonitorOverlay.exe }
+  publicar:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: probar
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exe }
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^\[assembly: AssemblyVersion("\([0-9]*\.[0-9]*\.[0-9]*\)\.0")\].*/\1/p' MonitorOverlay.cs)
+          test -n "$v"
+          gh release create "v$v" MonitorOverlay.exe --target "$GITHUB_SHA" --title "Monitor Overlay $v" --notes-file CHANGES.md
