@@ -23,7 +23,7 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'No terminó' }
           Get-Content prueba\detalle.txt
           $r = Get-Content prueba\resultado.txt -Raw; Write-Host $r
-          if ($r -ne 'OK') { exit 1 }
+          if ($r -ne 'OK') { Write-Host "::error::$($r -replace "`r?`n", '%0A')"; exit 1 }
       - name: Abrirlo como lo abre un usuario
         timeout-minutes: 1
         shell: pwsh
