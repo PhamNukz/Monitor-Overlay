@@ -13,6 +13,8 @@ Overlay para Windows con los FPS, las temperaturas y el uso de CPU, GPU, VRAM y 
 
 **Windows dice que protegió tu PC:** el programa no tiene firma digital. Puedes revisar el código aquí mismo. Para abrirlo: *Más información → Ejecutar de todas formas*.
 
+**El antivirus lo bloquea:** no lo permitas a ciegas. Descárgalo solo desde esta página y compara su huella (*Get-FileHash* en PowerShell) con el *sha256* que muestra GitHub junto al archivo. Si aun así lo bloquea, avísanos en *Issues*.
+
 ## Usar
 
 | Acción | Cómo |

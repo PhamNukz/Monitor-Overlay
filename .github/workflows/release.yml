@@ -14,12 +14,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compilar
         shell: cmd
-        run: compilar.bat
+        run: |
+          call compilar.bat || exit /b 1
+          call compilar.bat prueba || exit /b 1
       - name: Abrir y usar el programa
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $p = Start-Process .\MonitorOverlay.exe -ArgumentList '--probar', "$pwd\prueba" -PassThru
+          $p = Start-Process .\Prueba.exe -ArgumentList '--probar', "$pwd\prueba" -PassThru
           if (-not $p.WaitForExit(220000)) { $p.Kill(); throw 'No terminó' }
           Get-Content prueba\detalle.txt
           if (Test-Path prueba\consumo.txt) { Get-Content prueba\consumo.txt | ForEach-Object { Write-Host "::notice::$_" } }
@@ -36,6 +38,21 @@ jobs:
           Start-Sleep 8
           if ($p.HasExited) { throw "Se cerró al abrir (código $($p.ExitCode))" }
           $p.Kill()
+      - name: Revisar con Microsoft Defender
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          # el programa publicado no debe traer el codigo de las pruebas
+          $txt = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes("$pwd\MonitorOverlay.exe")) + [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes("$pwd\MonitorOverlay.exe")[1..200000])
+          if ($txt.Contains('127.0.0.1')) { throw 'El programa trae el código de las pruebas' }
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $mp)) { Write-Host '::notice::Defender no está en esta máquina'; exit 0 }
+          & $mp -SignatureUpdate | Out-Null
+          $out = & $mp -Scan -ScanType 3 -File "$pwd\MonitorOverlay.exe" -DisableRemediation 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "::notice::Defender (código $code): $($out.Trim() -replace '\s+', ' ')"
+          if ($code -eq 2 -and $out -match 'Threat') { throw 'Defender detectó una amenaza' }
+          exit 0
       - name: Actualizar desde la versión publicada sin perder perfiles
         timeout-minutes: 3
         shell: pwsh

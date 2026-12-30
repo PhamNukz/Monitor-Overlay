@@ -25,7 +25,10 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Monitor Overlay")]
 [assembly: AssemblyProduct("Monitor Overlay")]
 // La version vive solo aqui. La publicacion y el actualizador la leen de esta linea.
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyCompany("PhamNukz")]
+[assembly: AssemblyDescription("Overlay con FPS, temperaturas y uso de CPU, GPU, VRAM y RAM")]
+[assembly: AssemblyCopyright("github.com/PhamNukz/Monitor-Overlay")]
 
 namespace MonitorOverlay
 {
@@ -1047,7 +1050,13 @@ namespace MonitorOverlay
 
         public bool Arranging;               // modo "mover barras" del menu
         int gridRows = 1, dragCell = -1, overCell = -1; float rowPx = 27; Point mouse;
-        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        bool ctrl;
+        // los mensajes del mouse ya dicen si Ctrl esta apretado; no hace falta mirar el teclado
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0200 || m.Msg == 0x0201) ctrl = ((long)m.WParam & 8) != 0;
+            base.WndProc(ref m);
+        }
 
         public static string TableName(int count, int columns)
         {
@@ -1468,7 +1477,7 @@ namespace MonitorOverlay
             int grip = Math.Max(12, (int)(14 * Cfg.Scale));
             if (p.X >= current.Width - grip && p.Y >= current.Height - grip) return Drag.Scale;
             if (EdgeAt(p.X) >= 0) return Drag.Width;
-            if (Cfg.Style == 1 && (Arranging || GetAsyncKeyState(0x11) < 0)) return Drag.Cell;    // modo mover barras o Ctrl
+            if (Cfg.Style == 1 && (Arranging || ctrl)) return Drag.Cell;    // modo mover barras o Ctrl
             return Drag.Move;
         }
 
@@ -2406,7 +2415,9 @@ namespace MonitorOverlay
         [STAThread]
         static int Main(string[] args)
         {
+#if PRUEBA
             if (args.Length == 2 && args[0] == "--probar") return SelfTest.Run(args[1]);
+#endif
             bool first;
             using (var mutex = new Mutex(true, "MonitorOverlay_SingleInstance", out first))
             {
@@ -2433,7 +2444,9 @@ namespace MonitorOverlay
         }
     }
 
+#if PRUEBA
     // ---------- Prueba automatica: MonitorOverlay.exe --probar carpeta ----------
+    // No va en el programa publicado: solo se compila para GitHub Actions (compilar.bat prueba).
     // Corre en Windows antes de publicar cada version, con sensores y juego simulados.
     static class SelfTest
     {
@@ -2683,4 +2696,5 @@ namespace MonitorOverlay
             Ok(rejected, "rechaza una descarga alterada");
         }
     }
+#endif
 }
