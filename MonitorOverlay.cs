@@ -25,7 +25,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Monitor Overlay")]
 [assembly: AssemblyProduct("Monitor Overlay")]
 // La version vive solo aqui. La publicacion y el actualizador la leen de esta linea.
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace MonitorOverlay
 {
@@ -38,6 +38,8 @@ namespace MonitorOverlay
     public class PanelConfig
     {
         public int Columns = 3;          // diseno de barras en vertical
+        // casillas de la tabla, por filas; "" = vacia. Sin elementos = orden automatico segun Metrics
+        public List<string> Cells = new List<string>();
         public List<CellWidth> Widths = new List<CellWidth>();   // anchos elegidos: "col0", "col1"... o el sensor en horizontal
         public int Style = 0;            // 0 = RivaTuner (letra pixelada), 1 = barras
         public int Rows = 127;           // lineas visibles del diseno RivaTuner (bits)
@@ -143,7 +145,7 @@ namespace MonitorOverlay
             c.Style = p.Style; c.Rows = p.Rows; c.FontName = p.FontName; c.FontBold = p.FontBold; c.X = p.X; c.Y = p.Y;
             c.Scale = p.Scale; c.Width = p.Width; c.Horizontal = p.Horizontal; c.Bars = p.Bars; c.Opacity = p.Opacity;
             c.Metrics.AddRange(p.Metrics);
-            c.Columns = p.Columns;
+            c.Columns = p.Columns; c.Cells.AddRange(p.Cells);
             foreach (var x in p.Widths) { var y = new CellWidth(); y.Id = x.Id; y.W = x.W; c.Widths.Add(y); }
             return c;
         }
@@ -943,6 +945,83 @@ namespace MonitorOverlay
             x.W = w;
         }
 
+        // ---- Tabla: que sensor va en cada casilla ----
+        public string[] Grid(out int ncols)
+        {
+            int count = Cfg.Metrics.Count;
+            if (count == 0) { ncols = 0; return new string[0]; }
+            if (Cfg.Cells.Count == 0)
+            {
+                ncols = Cfg.Horizontal ? count : Math.Min(Cfg.Columns, count);
+                int f = (count + ncols - 1) / ncols;
+                var auto = Enumerable.Repeat("", f * ncols).ToArray();
+                // 2 columnas: una mitad en cada una. Con las demas se lee por filas, de izquierda a derecha
+                for (int i = 0; i < count; i++) auto[ncols == 2 ? (i % f) * 2 + i / f : i] = Cfg.Metrics[i];
+                return auto;
+            }
+            var cells = Cfg.Cells;         // orden a mano: se ajusta si se marcaron o quitaron sensores
+            for (int i = 0; i < cells.Count; i++) if (!Cfg.Metrics.Contains(cells[i]) || cells.IndexOf(cells[i]) != i) cells[i] = "";
+            if (Cfg.Horizontal) cells.RemoveAll(x => x == "");
+            foreach (string id in Cfg.Metrics)
+                if (!cells.Contains(id)) { int hole = cells.IndexOf(""); if (hole >= 0) cells[hole] = id; else cells.Add(id); }
+            ncols = Cfg.Horizontal ? cells.Count : Cfg.Columns;
+            while (cells.Count % ncols != 0) cells.Add("");
+            return cells.ToArray();
+        }
+
+        // mueve una barra; si la casilla de destino esta ocupada, se intercambian
+        public void MoveCell(int from, int to)
+        {
+            int n; string[] g = Grid(out n);
+            if (from == to || from < 0 || to < 0 || from >= g.Length || to >= g.Length || g[from] == "") return;
+            string t = g[from]; g[from] = g[to]; g[to] = t;
+            Cfg.Cells.Clear(); Cfg.Cells.AddRange(g);
+        }
+
+        // cambia el numero de columnas conservando el orden que se ve
+        public void SetTable(int columns)
+        {
+            int n; string[] g = Grid(out n);
+            if (Cfg.Cells.Count > 0)
+            {
+                int f = g.Length / n;
+                var order = n == 2 ? Enumerable.Range(0, g.Length).Select(i => g[(i % f) * 2 + i / f]) : g;
+                var list = order.Where(x => x != "").ToList();
+                Cfg.Metrics.Clear(); Cfg.Metrics.AddRange(list); Cfg.Cells.Clear();
+            }
+            Cfg.Columns = columns;
+            Cfg.Horizontal = columns == Cfg.Metrics.Count && columns > 1;
+        }
+
+        public void AddRow()
+        {
+            int n; string[] g = Grid(out n);
+            if (n == 0) return;
+            Cfg.Horizontal = false; Cfg.Columns = n;
+            Cfg.Cells.Clear(); Cfg.Cells.AddRange(g); Cfg.Cells.AddRange(Enumerable.Repeat("", n));
+        }
+
+        public bool HasEmptyRow { get { int n; string[] g = Grid(out n); for (int i = 0; i < g.Length; i += n) if (g.Skip(i).Take(n).All(x => x == "")) return true; return false; } }
+
+        public void RemoveEmptyRows()
+        {
+            int n; string[] g = Grid(out n);
+            Cfg.Cells.Clear();
+            for (int i = 0; i < g.Length; i += n) if (g.Skip(i).Take(n).Any(x => x != "")) Cfg.Cells.AddRange(g.Skip(i).Take(n));
+        }
+
+        public int CellAt(Point p)
+        {
+            if (Cfg.Style != 1 || edges.Count == 0) return -1;
+            int c = 0; while (c < edges.Count - 1 && p.X > edges[c]) c++;
+            int f = Math.Max(0, Math.Min(gridRows - 1, (int)((p.Y - 5 * Cfg.Scale) / rowPx)));
+            return f * edges.Count + c;
+        }
+
+        public bool Arranging;               // modo "mover barras" del menu
+        int gridRows = 1, dragCell = -1, overCell = -1; float rowPx = 27; Point mouse;
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+
         public static string TableName(int count, int columns)
         {
             int f = (count + columns - 1) / columns;
@@ -957,7 +1036,7 @@ namespace MonitorOverlay
             return -1;
         }
 
-        enum Drag { None, Move, Scale, Width }
+        enum Drag { None, Move, Scale, Width, Cell }
         Drag drag = Drag.None;
         Point startMouse, startPos;
         float startScale; int startWidth; Size startSize;
@@ -1007,6 +1086,7 @@ namespace MonitorOverlay
             ex = app.Cfg.Locked ? ex | WS_EX_TRANSPARENT : ex & ~WS_EX_TRANSPARENT;
             SetWindowLong(Handle, -20, ex);
             hover = false;
+            if (app.Cfg.Locked) Arranging = false;
             Redraw();
         }
 
@@ -1192,8 +1272,9 @@ namespace MonitorOverlay
             if (Cfg.Style == 0) return RenderRtss();
             Snapshot snap = app.Last;
             float k = Cfg.Scale;
-            var rows = new List<Reading>();
-            foreach (string id in Cfg.Metrics) rows.Add(Metrics.Get(id, snap, app.GameSlow));
+            int ncols; string[] grid = Grid(out ncols);
+            var rows = grid.Select(id => id == "" ? null : Metrics.Get(id, snap, app.GameSlow)).ToList();
+            bool arrange = (Arranging || dragCell >= 0) && !app.Cfg.Locked;
             string message = rows.Count == 0 ? "Clic derecho > Sensores" : null;
 
             using (var fLabel = Fonts.Make(Cfg.FontName == "" ? "Segoe UI" : Cfg.FontName, 12f * k, false, GraphicsUnit.Pixel))
@@ -1204,7 +1285,7 @@ namespace MonitorOverlay
                 float pad = 10 * k, rowH = (Cfg.Bars ? 27 : 21) * k, gap = 16 * k;
                 float w, h;
                 var cols = new List<float>();
-                int ncols = 0, perCol = 1; var colOf = new int[rows.Count];
+                gridRows = ncols == 0 ? 1 : grid.Length / ncols; rowPx = rowH;
                 edges.Clear(); edgeIds.Clear(); edgeW.Clear();
                 using (var tmp = new Bitmap(1, 1))
                 using (var mg = Graphics.FromImage(tmp))
@@ -1217,19 +1298,14 @@ namespace MonitorOverlay
                     }
                     else
                     {
-                        // tabla: en horizontal cada sensor es una columna
-                        ncols = Cfg.Horizontal ? rows.Count : Math.Min(Cfg.Columns, rows.Count);
-                        perCol = Cfg.Horizontal ? 1 : (rows.Count + ncols - 1) / ncols;
-                        // 2 columnas: una mitad en cada una. 3 o mas: se lee por filas, de izquierda a derecha
-                        for (int i = 0; i < rows.Count; i++) colOf[i] = ncols == 2 ? i / perCol : i % ncols;
                         w = pad * 2 - gap;
                         for (int c = 0; c < ncols; c++)
                         {
-                            string id = Cfg.Horizontal ? Cfg.Metrics[c] : "col" + c;
-                            float natural = Cfg.Horizontal ? 0 : ncols > 1 ? 150 * k : (Cfg.Width - 20) * k, least = 0;
+                            string id = Cfg.Horizontal ? grid[c] : "col" + c;
+                            float natural = Cfg.Horizontal ? 0 : ncols > 1 ? 150 * k : (Cfg.Width - 20) * k, least = 20 * k;
                             for (int i = 0; i < rows.Count; i++)
                             {
-                                if (colOf[i] != c) continue;
+                                if (i % ncols != c || rows[i] == null) continue;
                                 float lw = Math.Min(260 * k, mg.MeasureString(rows[i].Label, fLabel, 9999, sf).Width);
                                 // ancho minimo para que el panel no "baile" al cambiar los digitos
                                 float vw = Math.Max(mg.MeasureString(rows[i].Text, fValue, 9999, sf).Width,
@@ -1243,7 +1319,7 @@ namespace MonitorOverlay
                             edgeIds.Add(id); edgeW.Add(cw / k);
                             edges.Add(c == ncols - 1 ? w : w - pad - gap / 2 + gap);
                         }
-                        h = perCol * rowH + 10 * k;
+                        h = gridRows * rowH + 10 * k;
                     }
                 }
 
@@ -1269,8 +1345,16 @@ namespace MonitorOverlay
                         for (int i = 0; i < rows.Count; i++)
                         {
                             var r = rows[i];
-                            float cw = cols[colOf[i]], x = left[colOf[i]];
-                            float y = 5 * k + rowH * (ncols == 2 ? i % perCol : i / ncols);
+                            float cw = cols[i % ncols], x = left[i % ncols];
+                            float y = 5 * k + rowH * (i / ncols);
+                            if (arrange)          // casillas a la vista, para saber donde soltar
+                                using (var path = Round(new RectangleF(x - 5 * k, y + 1 * k, cw + 10 * k, rowH - 2 * k), 4 * k))
+                                {
+                                    bool target = i == overCell && dragCell >= 0 && overCell != dragCell;
+                                    using (var b = new SolidBrush(target ? Color.FromArgb(90, 94, 214, 180) : Color.FromArgb(i == dragCell ? 8 : 26, 255, 255, 255))) g.FillPath(b, path);
+                                    using (var pen = new Pen(Color.FromArgb(target ? 255 : 95, 94, 214, 180), Math.Max(1f, k))) g.DrawPath(pen, path);
+                                }
+                            if (r == null || i == dragCell) continue;
                             float vw = g.MeasureString(r.Text, fValue, 9999, sf).Width;
                             float textH = 21 * k;
                             string label = Fit(g, r.Label, fLabel, cw - vw - 6 * k, sf);
@@ -1291,6 +1375,16 @@ namespace MonitorOverlay
                         if (hover && !app.Cfg.Locked)      // separadores que se pueden arrastrar
                             using (var pen = new Pen(Color.FromArgb(130, 94, 214, 180), Math.Max(1f, k)))
                                 for (int i = 0; i < edges.Count - 1; i++) g.DrawLine(pen, edges[i], 5 * k, edges[i], bmp.Height - 5 * k);
+                    }
+
+                    if (dragCell >= 0 && dragCell < rows.Count && rows[dragCell] != null)   // la barra que se lleva con el mouse
+                    {
+                        var r = rows[dragCell]; string t = r.Label + "  " + r.Text;
+                        float tw = g.MeasureString(t, fLabel, 9999, sf).Width + 14 * k, th = 20 * k;
+                        float tx = Math.Max(0, Math.Min(bmp.Width - tw, mouse.X - tw / 2)), ty = Math.Max(0, Math.Min(bmp.Height - th, mouse.Y - th / 2));
+                        using (var path = Round(new RectangleF(tx, ty, tw, th), 5 * k))
+                        using (var b = new SolidBrush(Color.FromArgb(235, 30, 92, 80))) g.FillPath(b, path);
+                        DrawText(g, t, fLabel, Color.White, tx + 7 * k, ty + (th - fLabel.Height) / 2f, sf);
                     }
 
                     if (hover && !app.Cfg.Locked)    // agarre de la esquina
@@ -1347,6 +1441,7 @@ namespace MonitorOverlay
             int grip = Math.Max(12, (int)(14 * Cfg.Scale));
             if (p.X >= current.Width - grip && p.Y >= current.Height - grip) return Drag.Scale;
             if (EdgeAt(p.X) >= 0) return Drag.Width;
+            if (Cfg.Style == 1 && (Arranging || GetAsyncKeyState(0x11) < 0)) return Drag.Cell;    // modo mover barras o Ctrl
             return Drag.Move;
         }
 
@@ -1358,6 +1453,12 @@ namespace MonitorOverlay
             startScale = Cfg.Scale; startSize = current;
             dragEdge = drag == Drag.Width ? EdgeAt(e.X) : -1;
             if (dragEdge >= 0) { dragId = edgeIds[dragEdge]; startWidth = (int)Math.Round(edgeW[dragEdge]); }
+            if (drag == Drag.Cell)
+            {
+                int n, c = CellAt(e.Location); string[] g = Grid(out n);
+                if (c < 0 || c >= g.Length || g[c] == "") drag = Drag.Move;      // casilla vacia: mueve el panel
+                else { dragCell = overCell = c; mouse = e.Location; Redraw(); }
+            }
             Capture = true;
         }
 
@@ -1368,11 +1469,12 @@ namespace MonitorOverlay
             if (drag == Drag.None)
             {
                 Drag t = HitTest(e.Location);
-                Cursor = t == Drag.Scale ? Cursors.SizeNWSE : t == Drag.Width ? Cursors.SizeWE : Cursors.SizeAll;
+                Cursor = t == Drag.Scale ? Cursors.SizeNWSE : t == Drag.Width ? Cursors.SizeWE : t == Drag.Cell ? Cursors.Hand : Cursors.SizeAll;
                 if (!hover) { hover = true; Redraw(); }
                 return;
             }
             if (drag == Drag.Move) { Cfg.X = startPos.X + dx; Cfg.Y = startPos.Y + dy; }
+            else if (drag == Drag.Cell) { mouse = e.Location; overCell = CellAt(mouse); }
             else if (drag == Drag.Width) SetWidth(dragId, (int)(startWidth + dx / Cfg.Scale));
             else
             {
@@ -1385,6 +1487,14 @@ namespace MonitorOverlay
         protected override void OnMouseUp(MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Right && drag == Drag.None) { app.ShowPanelMenu(this); return; }
+            if (drag == Drag.Cell)
+            {
+                int from = dragCell;
+                dragCell = overCell = -1;
+                if (new Rectangle(Point.Empty, current).Contains(e.Location)) MoveCell(from, CellAt(e.Location));   // soltar afuera cancela
+                drag = Drag.None; Capture = false; app.Cfg.Save(); Redraw();
+                return;
+            }
             if (drag != Drag.None) { drag = Drag.None; Capture = false; app.Cfg.Save(); }
         }
 
@@ -1920,19 +2030,27 @@ namespace MonitorOverlay
             {
                 var layout = new ToolStripMenuItem("Distribución");
                 // todas las tablas posibles con los sensores elegidos: 6 filas de 1, 3 filas de 2, 2 filas de 3...
-                int count = p.Cfg.Metrics.Count, now = p.Cfg.Horizontal ? count : Math.Min(count, p.Cfg.Columns);
+                int count = p.Cfg.Metrics.Count, now = p.Cfg.Horizontal ? count : p.Cfg.Cells.Count > 0 ? p.Cfg.Columns : Math.Min(count, p.Cfg.Columns);
                 for (int c = 1; c <= Math.Min(count, Panel.MaxColumns); c++)
                 {
                     int n = c;
                     layout.DropDownItems.Add(Item(Panel.TableName(count, n), now == n,
-                        delegate { p.Cfg.Horizontal = n == count && n > 1; p.Cfg.Columns = n; Changed(p); }));
+                        delegate { p.SetTable(n); Changed(p); }));
                 }
                 if (count == 0) layout.Enabled = false;
                 layout.DropDownItems.Add(new ToolStripSeparator());
                 var reset = Item("Restablecer anchos", false, delegate { p.Cfg.Widths.Clear(); Changed(p); });
                 reset.Enabled = p.Cfg.Widths.Count > 0;
+                layout.DropDownItems.Add(Item("Agregar una fila", false, delegate { p.AddRow(); p.Arranging = true; Changed(p); }));
+                var noRows = Item("Quitar filas vacías", false, delegate { p.RemoveEmptyRows(); Changed(p); });
+                noRows.Enabled = p.HasEmptyRow;
+                layout.DropDownItems.Add(noRows);
                 layout.DropDownItems.Add(reset);
                 menu.Items.Add(layout);
+                var arr = Item(p.Arranging ? "Listo, dejar de mover barras" : "Mover barras de lugar", p.Arranging, delegate { p.Arranging = !p.Arranging; p.Redraw(); });
+                arr.ShortcutKeyDisplayString = "Ctrl+arrastrar";
+                arr.Enabled = !Cfg.Locked;
+                menu.Items.Add(arr);
             }
             if (p.Cfg.Style == 1) menu.Items.Add(Item("Mostrar barras", p.Cfg.Bars, delegate { p.Cfg.Bars = !p.Cfg.Bars; Changed(p); }));
 
@@ -2214,6 +2332,20 @@ namespace MonitorOverlay
                     p.Cfg.Columns = 3; using (var b = p.Render()) { Ok(p.Cfg.Metrics.Count == 6 && b.Width > w1 && Math.Abs(b.Height - (h1 - 10) / 3 - 10) <= 1, "barras en 2 filas de 3"); b.Save(Path.Combine(dir, "panel-2x3.png"), ImageFormat.Png); }
                     Ok(Panel.TableName(6, 2) == "3 filas de 2" && Panel.TableName(6, 3) == "2 filas de 3" && Panel.TableName(6, 6) == "1 fila de 6" && Panel.TableName(7, 3) == "3 filas de 3", "nombres de las tablas");
                     for (int c = 1; c <= 6; c++) { p.Cfg.Columns = c; using (var b = p.Render()) Ok(Math.Abs(b.Height - (10 + 27 * ((6 + c - 1) / c))) <= 1, "tabla de " + c + " columnas"); }
+                    int gn; p.SetTable(4); string[] gr = p.Grid(out gn);
+                    Ok(gn == 4 && gr.Length == 8 && gr[6] == "" && gr[7] == "", "4x2 con 6 deja 2 casillas libres");
+                    string first = gr[0]; p.MoveCell(0, 7); gr = p.Grid(out gn);
+                    Ok(gr[0] == "" && gr[7] == first, "mover a una casilla libre");
+                    string b1 = gr[1], b2 = gr[2]; p.MoveCell(1, 2); gr = p.Grid(out gn);
+                    Ok(gr[1] == b2 && gr[2] == b1, "intercambiar dos barras");
+                    p.Arranging = true; using (var b = p.Render()) b.Save(Path.Combine(dir, "panel-mover.png"), ImageFormat.Png); p.Arranging = false;
+                    Ok(p.CellAt(new Point(3, 8)) == 0 && p.CellAt(new Point(3, 45)) == 4, "encuentra la casilla bajo el mouse");
+                    app.Cfg.Save(); Ok(AppConfig.Load().Panels[0].Cells.SequenceEqual(gr), "las posiciones se guardan");
+                    p.Cfg.Metrics.Add("@ram"); gr = p.Grid(out gn); Ok(gr[0] == "@ram" && gr.Length == 8, "un sensor nuevo ocupa la casilla libre");
+                    p.Cfg.Metrics.Remove("@ram"); gr = p.Grid(out gn); Ok(gr[0] == "" && gr.Count(x => x != "") == 6, "quitar un sensor libera su casilla");
+                    p.AddRow(); Ok(p.Grid(out gn).Length == 12 && p.HasEmptyRow, "agregar fila"); p.RemoveEmptyRows(); Ok(p.Grid(out gn).Length == 8, "quitar filas vacias");
+                    p.SetTable(6); Ok(p.Cfg.Horizontal && p.Cfg.Metrics.Count == 6 && p.Cfg.Metrics[0] == b2 && p.Cfg.Metrics[5] == first, "otra tabla conserva el orden");
+                    p.Cfg.Horizontal = false;
                     p.Cfg.Columns = 2; using (var b = p.Render()) { w2 = b.Width; h2 = b.Height; }
                     Ok(w2 > w1 && h2 < h1, "barras en 2 columnas");
                     p.SetWidth("col1", 90); using (var b = p.Render()) { w3 = b.Width; b.Save(Path.Combine(dir, "panel-2-columnas.png"), ImageFormat.Png); }
