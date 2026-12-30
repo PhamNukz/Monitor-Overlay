@@ -22,6 +22,7 @@ jobs:
           $p = Start-Process .\MonitorOverlay.exe -ArgumentList '--probar', "$pwd\prueba" -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'No terminó' }
           Get-Content prueba\detalle.txt
+          if (Test-Path prueba\consumo.txt) { Get-Content prueba\consumo.txt | ForEach-Object { Write-Host "::notice::$_" } }
           $r = Get-Content prueba\resultado.txt -Raw; Write-Host $r
           if ($r -ne 'OK') { Write-Host "::error::$($r -replace "`r?`n", '%0A')"; exit 1 }
       - name: Abrirlo como lo abre un usuario

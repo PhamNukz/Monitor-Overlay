@@ -2276,6 +2276,30 @@ namespace MonitorOverlay
             return result == "OK" ? 0 : 1;
         }
 
+        [DllImport("user32.dll")] static extern int GetGuiResources(IntPtr process, int kind);
+
+        // consumo con un juego corriendo: % de UN nucleo, memoria y objetos graficos que no se liberan
+        static void Measure(string name, int seconds, double maxCpu)
+        {
+            Pump(1500);
+            using (var me = Process.GetCurrentProcess())
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers();
+                me.Refresh();
+                long mem = me.PrivateMemorySize64; int gdi = GetGuiResources(me.Handle, 0), handles = me.HandleCount;
+                TimeSpan cpu = me.TotalProcessorTime; var w = Stopwatch.StartNew();
+                while (w.ElapsedMilliseconds < seconds * 1000) { Application.DoEvents(); Thread.Sleep(15); }
+                me.Refresh();
+                double pct = 100 * (me.TotalProcessorTime - cpu).TotalMilliseconds / w.ElapsedMilliseconds;
+                GC.Collect(); GC.WaitForPendingFinalizers(); me.Refresh();
+                double grow = (me.PrivateMemorySize64 - mem) / 1048576.0; int gdi2 = GetGuiResources(me.Handle, 0) - gdi, h2 = me.HandleCount - handles;
+                string line = string.Format(CultureInfo.InvariantCulture, "{0}: CPU {1:0.0}% de un nucleo ({2:0.00}% del total), memoria {3:0} MB (cambio {4:0.0}), GDI {5:+0;-0;0}, handles {6:+0;-0;0}",
+                    name, pct, pct / Environment.ProcessorCount, me.PrivateMemorySize64 / 1048576.0, grow, gdi2, h2);
+                File.AppendAllText(Path.Combine(dir, "consumo.txt"), line + "\r\n");
+                Ok(pct <= maxCpu, line); Ok(grow < 25 && gdi2 < 15 && h2 < 60, name + ": no acumula recursos");
+            }
+        }
+
         static void Text(System.IO.MemoryMappedFiles.MemoryMappedViewAccessor v, int o, string t) { var b = Encoding.Default.GetBytes(t); v.WriteArray(o, b, 0, b.Length); }
         static string Read(System.IO.MemoryMappedFiles.MemoryMappedViewAccessor v, int o, int n)
         {
@@ -2357,6 +2381,10 @@ namespace MonitorOverlay
                     p.Cfg.Horizontal = false;
                     app.ShowPanelMenu(p); Pump(400); app.CloseMenu(); p.Cfg.Style = 0;
                     using (var fp = new FontPicker("Consolas", true)) { fp.Show(); Pump(300); Ok(fp.FontFace == "Consolas", "elegir letra"); }
+                    p.Cfg.Style = 1; p.Cfg.Columns = 3; app.SetGameMode(1); Measure("Barras", 12, 8);
+                    p.Cfg.Style = 0; Measure("RivaTuner con grafico", 12, 12);
+                    p.Cfg.Scale = 2.5f; p.Cfg.FontName = "Consolas"; Measure("RivaTuner grande, otra letra", 12, 20);
+                    p.Cfg.Scale = 1; p.Cfg.FontName = "";
                     app.SetGameMode(2); Pump(1500);
                     Ok(Read(r, slot1 + 256, 256) == "MonitorOverlay" && Read(r, slot1 + 512, 4096).Contains("RTX 4060"), "escribe en RivaTuner");
                     app.SetGameMode(1); Pump(1500);
