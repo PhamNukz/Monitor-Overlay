@@ -2232,8 +2232,12 @@ namespace MonitorOverlay
                     var saved = AppConfig.Load();
                     Ok(saved.ActiveProfile == "Otro" && saved.Panels[0].X == 222 && saved.Find("Principal").Panels[0].X == 111, "los perfiles quedan guardados");
                     app.LinkGame(app.Cfg.Find("Principal"), "prueba.exe");
-                    var gi = new GameInfo(); gi.Pid = 999999; gi.Exe = "PRUEBA.EXE";
+                    var psi = new ProcessStartInfo("ping", "-n 30 127.0.0.1"); psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    var game = Process.Start(psi);       // hace de juego abierto
+                    var gi = new GameInfo(); gi.Pid = game.Id; gi.Exe = "PRUEBA.EXE";
                     Ok(app.AutoProfile(gi) && app.Cfg.ActiveProfile == "Principal", "el juego activa su perfil");
+                    Pump(2500); Ok(app.Cfg.ActiveProfile == "Principal", "el perfil sigue mientras el juego esta abierto");
+                    game.Kill(); game.WaitForExit(5000);
                     Pump(2500); Ok(app.Cfg.ActiveProfile == "Otro", "al cerrar el juego vuelve el perfil anterior");
                     app.DeleteProfile(app.Cfg.Find("Principal")); Ok(AppConfig.Load().Profiles.Count == 1, "elimina un perfil");
                     using (var nb = new NameBox("Prueba", "Perfil 2", delegate { return null; })) { nb.Show(); Pump(200); Ok(nb.Value == "Perfil 2", "ventana de nombre"); }
