@@ -1,4 +1,5 @@
 - Perfiles: guarda varias configuraciones y cambia entre ellas desde el menú o con Ctrl+Shift+F8
 - Un perfil puede activarse solo al abrir su juego
-- Barras en 1 a 4 columnas
+- Barras en 2 filas de 3; también se puede elegir de 1 a 4 columnas o una sola fila
 - Cada columna, o cada barra en horizontal, con su propio ancho: arrastra los separadores
+- Se quitó "Duplicar panel"
